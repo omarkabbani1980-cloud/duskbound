@@ -1,0 +1,23 @@
+{
+ "name": "Duskbound",
+ "short_name": "Duskbound",
+ "description": "A moonlit one-touch jumping game.",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "orientation": "any",
+ "background_color": "#100f30",
+ "theme_color": "#100f30",
+ "icons": [
+  {
+   "src": "icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  }
+ ]
+}
