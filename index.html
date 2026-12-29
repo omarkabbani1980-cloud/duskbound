@@ -90,6 +90,7 @@ canvas.pixel{display:block;height:auto;width:100%}
 .report strong{display:block;color:#fff0c6;font-size:22px;line-height:1.22;margin-bottom:2px;font-weight:800;font-variant-numeric:tabular-nums}
 .total{width:min(100%,324px);margin:-7px auto 12px}
 .total canvas.pixel{width:100%}
+.lanterns{display:flex;justify-content:center;gap:10px;margin:6px 0 2px}.lanterns canvas{width:18px;height:28px}
 .recap{display:flex;justify-content:center;margin:4px 0 2px}.recap canvas{display:block;border:1px solid #3d2b58}
 .award{display:flex;gap:7px;align-items:center;justify-content:center;color:var(--peach);font-weight:700;font-size:15px;line-height:1.28;margin-top:9px}
 .award canvas.pixel{width:22px}
@@ -327,6 +328,15 @@ function hit(p, t0, x0,y0,vx,vy,g=GRAVITY) {
   if (Math.abs(sample(x0,y0,vx,vy,dt,g).y-center.y)>.1) return null;
   return {x,y:center.y,dt};
 }
+// The arc from an arbitrary point in the air, as the scarf opens or closes.
+function impactAt(from,t,x,y,vx,vy,g,ps){
+  let first=null;
+  for(let i=from;i<=Math.min(ps.length-1,from+1);i++){
+    const r=hit(ps[i],t,x,y,vx,vy,g);
+    if(r&&(!first||first.dt>r.dt))first={...r,index:i};
+  }
+  return first;
+}
 function impact(level,from,t,q,ps=levels[level].platforms) {
   const start=position(ps[from],t), {vx,vy,g}=launch(q,level);
   let first=null;
@@ -337,7 +347,7 @@ function impact(level,from,t,q,ps=levels[level].platforms) {
   return first;
 }
 
-return {GRAVITY,gravity,levels,position,launch,rise,power,hold,pace,thorned,sample,hit,impact};
+return {GRAVITY,gravity,levels,position,launch,rise,power,hold,pace,thorned,sample,hit,impactAt,impact};
 })();
 const bundle_paint=(()=>{
 // Tiny pixel-art primitives. All scenery gets rasterized at world resolution.
@@ -387,17 +397,36 @@ function stamp(c,rows,x,y,pal,size=1){
 return {sheet,clamp,random,box,line,oval,glow,sparkle,stamp};
 })();
 const bundle_run=(()=>{
-const {levels,position,impact,power,launch,sample,thorned,hold,pace,GRAVITY} = bundle_physics;
+const {levels,position,impact,impactAt,power,launch,sample,thorned,hold,pace,gravity,GRAVITY} = bundle_physics;
 const {clamp} = bundle_paint;
 
 function newRun(level,checkpoint=0){
   return {level,ps:levels[level].platforms,i:checkpoint,save:checkpoint,t:0,charge:null,mode:'ground',
     flight:null,land:null,glide:null,attempts:0,falls:0,visited:0,
-    cracked:null,gone:{},crumbled:false,spiked:0,charm:false,saves:0,dusk:null,caught:false};
+    cracked:null,gone:{},crumbled:false,spiked:0,charm:false,saves:0,dusk:null,caught:false,
+    secondWind:0,blind:null,offer:0,doomed:false,windfall:0,freed:-9,blindFailed:false};
 }
 function charge(s){
+  // Caught, with a second wind to spend: holding runs the rabbit blind into the
+  // dusk. The night holds its breath for a few seconds; two perfect landings break out.
+  if(s.mode==='caught'&&s.dusk){
+    s.mode='ground';s.secondWind=2;s.blind={left:2,since:s.t};s.dusk.bank=2.8;s.caught=false;
+    s.charge=s.t;
+    return true;
+  }
   if(s.mode!=='ground'||s.charge!==null)return false;
   s.charge=s.t;
+  return true;
+}
+// The scarf opens in the air: a slower fall, a little less drive, while held.
+// Opening or closing relaunches the arc from where the rabbit is.
+function scarf(s,open){
+  const f=s.flight;
+  if(s.mode!=='flight'||!f||!!f.open===open)return false;
+  const d=s.t-f.t,pos=sample(f.x,f.y,f.vx,f.vy,d,f.g),vy=f.vy+f.g*d;
+  const g=open?gravity(s.level)*.36:gravity(s.level),vx=open?f.vx*.86:f.vx/.86;
+  const vyNow=open?Math.min(vy,vy*.45):vy;
+  s.flight={...f,x:pos.x,y:pos.y,vx,vy:vyNow,g,t:s.t,open,hit:impactAt(s.i,s.t,pos.x,pos.y,vx,vyNow,g,s.ps)};
   return true;
 }
 function energy(s){
@@ -415,7 +444,7 @@ function release(s){
 }
 function resetPoint(s){
   s.mode='ground';s.flight=s.land=s.charge=s.glide=null;s.i=s.save;
-  s.cracked=null;s.gone={};s.crumbled=false;s.spiked=0;s.caught=false;
+  s.cracked=null;s.gone={};s.crumbled=false;s.spiked=0;s.caught=false;s.blind=null;s.doomed=false;
 }
 const abs=(s,i)=>i+(s.base||0);
 // A fall, a thorn or crumbling rock ends the run, unless a charm is held.
@@ -453,13 +482,27 @@ function arrive(s,index,pos,emit,rescued=false){
 // the rabbit on the ground, so a landing can still pull it out of the dark.
 function creep(s,dt,emit){
   const d=s.dusk;
-  if(!d||!['ground','flight'].includes(s.mode))return false;
+  if(!d)return false;
+  if(s.mode==='caught'){
+    // The offer of a second wind lasts a moment. Then the night takes the rabbit.
+    if(s.t-s.offer>1.6){s.secondWind=2;s.caught=true;fail(s,player(s),s.i+1,emit)}
+    return true;
+  }
+  if(!['ground','flight'].includes(s.mode))return false;
   d.max=pace(s.visited).grace;
   // The first jumps are calm. The dusk begins to drain from the third island.
   if(s.visited<3){d.bank=d.max;return false}
   d.bank=Math.min(d.max,d.bank)-dt;
+  // A plain landing in the dark is the end of the second wind.
+  if(s.doomed)d.bank=0;
   if(s.mode!=='ground'||d.bank>0)return false;
-  d.bank=0;s.caught=true;s.charge=null;
+  d.bank=0;s.charge=null;
+  if(s.kind==='endless'&&!s.charm&&!s.secondWind&&!s.blind){
+    s.secondWind=1;s.offer=s.t;s.mode='caught';
+    emit('offer',player(s));
+    return true;
+  }
+  s.blind=null;s.caught=true;
   fail(s,player(s),s.i+1,emit);
   return true;
 }
@@ -540,7 +583,7 @@ function player(s){
   return {x:pos.x+(s.land?s.land.diff*settle**2:0),y:pos.y,v:0};
 }
 
-return {newRun,charge,energy,release,resetPoint,push,advance,player};
+return {newRun,charge,scarf,energy,release,resetPoint,push,advance,player};
 })();
 const bundle_sprites=(()=>{
 const {box,glow,line,oval,random,sheet,sparkle,stamp} = bundle_paint;
@@ -1467,6 +1510,12 @@ function fx(id,index=0,chain=0,cue=null){
       hush(E,.03,.14,0,2600,0,at,.02);
       glint(E,notes[4]+24,.024,at,.5);glint(E,notes[2]+36,.016,at+sub,.6);
       break;
+    case 'grab':
+      // The night takes hold: a gust, and a heart that skips.
+      hush(E,.045,.5,0,0,600,0,.05);
+      tone({bus:E,type:'sine',f:70,end:40,gain:.07,life:.3,at,attack:.004,glide:.6});
+      tone({bus:E,type:'sine',f:70,end:40,gain:.06,life:.3,at:at+2*sub,attack:.004,glide:.6});
+      break;
     case 'push':
       // The dusk pushed back: a rising breath of air.
       hush(E,.022,.24,0,900,0,at,.04);
@@ -1863,7 +1912,8 @@ const scarves=[
   {name:'Glacier',ink:['#80cfff','#3959c5','#c8f8ff'],goal:'Reach 20 in Endless',have:p=>p.endless>=20},
   {name:'Moonlit',ink:['#fffce3','#a3a2ea','#ffe28c'],goal:'Earn all 12 crowns',have:p=>p.flawless.every(Boolean)},
   {name:'Stardust',ink:['#ff87d3','#af459f','#fff3ae'],goal:'Light 3 Starbook stars',have:p=>p.lights>=3},
-  {name:'Northwind',ink:['#7fe1ff','#4865df','#ebffef'],goal:'Light 12 Starbook stars',have:p=>p.lights>=12}
+  {name:'Northwind',ink:['#7fe1ff','#4865df','#ebffef'],goal:'Light 12 Starbook stars',have:p=>p.lights>=12},
+  {name:'Lantern',ink:['#ffb347','#c2571f','#fff1c4'],goal:'Reach all eight lands',have:p=>((p.lands||0)&255)===255}
 ];
 function starTotal(p){return p.marks.reduce((a,n)=>a+(n&1)+((n>>1)&1)+((n>>2)&1),0)}
 function points(chain){return 100+(chain?25+Math.min(5,chain-1)*5:0)}
@@ -2633,10 +2683,10 @@ const {charm,panorama} = bundle_ornaments;
 const {tasks,fresh,stars,record,atlas,constellation} = bundle_book;
 const {showHud,gainTag,resultBanner} = bundle_hudpaint;
 const {levels,position,launch,impact,sample,thorned,hold} = bundle_physics;
-const {newRun,charge,energy,release,advance,player,push} = bundle_run;
+const {newRun,charge,energy,release,advance,player,push,scarf} = bundle_run;
 const {clamp,box,glow,line,oval,sparkle,sheet} = bundle_paint;
 const {scenery} = bundle_vista;
-const {makeIsland,star,flag,bunny,zoneOf} = bundle_sprites;
+const {makeIsland,star,flag,bunny,zoneOf,zones} = bundle_sprites;
 const {$,hud,icon,label,medal,word,unlock,fx,mix,mixScore,resonate,songSource,wind} = bundle_ui;
 const {groove,takeoff,touchdown,settle,overture,menace,gridAt} = bundle_score;
 const {loadTrack,syncTrack,clearTrack} = bundle_track;
@@ -2697,7 +2747,7 @@ const toBeat=(goal,current,distance=false)=>distance?goal+1-current:10*Math.floo
 const progress={
   book:fresh(today(),data.book),lights:valid(data.lights),bestScore:valid(data.bestScore),
   lifetime:valid(data.lifetime),endlessChain:valid(data.endlessChain),thorns:valid(data.thorns),
-  charms:valid(data.charms),cracks:valid(data.cracks),chased:valid(data.chased),pushes:valid(data.pushes),closeCalls:valid(data.closeCalls),lands:valid(data.lands,255),
+  charms:valid(data.charms),cracks:valid(data.cracks),chased:valid(data.chased),pushes:valid(data.pushes),closeCalls:valid(data.closeCalls),lands:valid(data.lands,255),winds:valid(data.winds),glide:data.glide===true,
   bed:valid(data.bed??72,100),
   unlocked:valid(data.unlocked,11), cleared:valid(data.cleared,12),
   level:valid(data.level,valid(data.unlocked,11)),sound:data.sound!==false,
@@ -2896,8 +2946,9 @@ function scoreLanding(type,pos){
   if(s.kind==='endless'){
     s.factor=Math.min(5,1+s.chain);
     s.plus=10*s.factor;
-    // Riding the edge pays: a close call doubles the landing.
+    // Riding the edge pays: a close call doubles the landing. So does a second wind, for five islands.
     if(s.close)s.plus*=2;
+    if(s.windfall&&s.visited<=s.windfall)s.plus*=2;
     s.before=s.score;
     s.score+=s.plus;
     s.pop=gainTag(s.plus,s.factor,s.chain,reduce);
@@ -2942,6 +2993,17 @@ function scoreLanding(type,pos){
         burst(pos.x,pos.y-14,['#ffe3a2','#ffbd67','#fff8e6'],24,1.3);
       }
       if(s.close)message(progress.closeCalls<=3?'Close call!  ·  Double points':'Close call!  ·  +'+s.plus,1.25);
+      // Running blind: only perfect landings break out of the dark.
+      if(s.blind){
+        if(!s.precise){s.doomed=true;s.blindFailed=true}
+        else if(--s.blind.left>0)message('One more perfect landing',1.4);
+        else{
+          s.blind=null;s.windfall=s.visited+5;s.freed=s.t;progress.winds++;
+          if(s.dusk)s.dusk.bank=s.dusk.max;
+          message('Second wind!  ·  Double points for 5 islands',1.9);play('charm');
+          burst(pos.x,pos.y-14,['#fff6c4','#ffd36b','#b8a9ff','#ffffff'],36,1.7);
+        }
+      }
       // Hazard warnings come last, so nothing hides them before the jump.
       if(s.ps[s.i+1]?.thorn&&!p.thorn&&progress.thorns<2)message('Thorns ahead  ·  Land on the flowers',1.9);
       if(s.ps[s.i+1]?.crumble&&progress.cracks<2)message('Cracked rock ahead  ·  It falls soon after you land',2.2);
@@ -2981,6 +3043,12 @@ function event(type,pos){
     if(!s.i&&s.falls<3)$('hint').style.opacity=1;
     $('quick').hidden=!!s.i;return;
   }
+  if(type==='offer'){
+    // Caught, but not yet taken: the night holds the rabbit for a moment.
+    message('Hold to run for it!',1.6);play('grab');
+    burst(pos.x,pos.y-10,['#3b2a6e','#6b5cc9','#b8a9ff'],14,1.1);
+    return;
+  }
   if(type==='rescue'){
     play('save');burst(pos.x,pos.y-6,['#fff9d6','#ffd97a','#ffffff'],30,1.4);
     message('Saved by your charm',1.3);
@@ -3006,7 +3074,7 @@ function event(type,pos){
       if(s.kind==='endless'){
         const short=s.spiked?s.spiked<0:s.miss==='Too short';
         ghost=f&&!back?{at:s.visited,q:f.power,short}:null;
-        s.hint=s.caught?'The dusk caught you. Center landings push it back.':
+        s.hint=s.caught?(s.blindFailed?'Only perfect landings break out of the dark.':'The dusk caught you. Center landings push it back.'):
           s.spiked?(short?'Thorns on the near edge. Hold a little longer.':'Thorns on the far edge. Ease off the power.'):
           s.crumbled?'Cracked rock falls soon after you land. Jump sooner.':
           s.miss==='Fell'?'The rock behind you was already falling.':
@@ -3174,6 +3242,31 @@ function nightfall(t){
     }
   }
   c.globalAlpha=1;
+}
+// Caught by the dusk, or running blind through it: the world goes dark and only
+// the landing lights, the rabbit and the mark to hit remain.
+function blindfold(t,xo,yo,ambient){
+  const caught=s.mode==='caught';
+  c.globalAlpha=caught?clamp((t-s.offer)/.5,0,.86):.9;
+  box(c,0,0,W,H,'#07051a');c.globalAlpha=1;
+  c.save();c.translate(xo,yo);
+  const base=s.base||0;
+  for(let i=Math.max(0,s.i-1);i<Math.min(s.ps.length,s.i+3);i++){
+    const p=s.ps[i];if(s.gone[base+i]!=null)continue;
+    const at=position(p,t);
+    if(at.x+xo<-p.w||at.x+xo>W+p.w)continue;
+    const near=i===s.i||i===s.i+1;
+    glow(c,at.x,at.y-1,Math.max(12,p.w*(near?.55:.3)),near?'#8c7bff66':'#8c7bff33');
+    box(c,Math.round(at.x-p.w/2),at.y-1,p.w,2,near?'#a797ff':'#5c4fa8');
+    if(i===s.i+1&&!caught)aimMark(c,at.x,at.y-1,Math.round(perfectRadius(p)),ambient,false);
+  }
+  const pos=player(s),f=s.flight,q=energy(s);
+  if(caught){
+    const wob=reduce?0:Math.sin(t*26)*1.5;
+    glow(c,pos.x,pos.y-8,22+6*Math.sin(t*11),'#ffb34733');
+    bunny(c,pos.x+wob,pos.y,t,0,false,0,0,scarves[progress.scarf].ink,false);
+  }else bunny(c,pos.x,pos.y,t,q,!!f,clamp(-pos.v/325,-1,1),0,scarves[progress.scarf].ink,true);
+  c.restore();
 }
 // Where the rival's ghost is at run time t: standing, in the air, or falling.
 function rivalPose(t){
@@ -3384,6 +3477,12 @@ function paint(){
       glow(c,cx,cy,7,'#ffe08a66');sparkle(c,cx,cy,Math.sin(a*2)>0?2:1,'#ffe9a2','#ffffff');
     }
     const land=s.land?clamp(1-(t-s.land.time)*7,0,1):0;
+    if(f?.open&&!reduce){
+      // The open scarf streams behind the rabbit and sheds a little light.
+      const ink=scarves[progress.scarf].ink;
+      for(let k=0;k<9;k++)box(c,Math.round(pos.x-9-k*3),Math.round(pos.y-15+Math.sin(t*13+k*.8)*(1+k*.35)),3,2,k%3===2?ink[2]:ink[0]);
+      glow(c,pos.x,pos.y-8,16,'#fff2c655');
+    }
     const ghostPose=rivalPose(t);
     if(ghostPose){c.globalAlpha=.48;bunny(c,ghostPose.x,ghostPose.y,t,ghostPose.q,ghostPose.flying,clamp(-ghostPose.v/325,-1,1),0,rivalInk,false);c.globalAlpha=1}
     bunny(c,pos.x,pos.y,t,q,!!f||gliding,clamp(-pos.v/325,-1,1),land,colors,s.chain>=3);
@@ -3406,6 +3505,7 @@ function paint(){
   c.restore();
   if(t-s.flash<.3&&!reduce){const u=1-(t-s.flash)/.3;c.globalAlpha=.5*u*u;box(c,0,0,W,H,'#fff6dc');c.globalAlpha=1}
   nightfall(t);
+  if(s.blind||s.mode==='caught')blindfold(t,xo,yo,ambient);
   if(s.fog>.02){
     // The night presses on the whole sky as the dusk draws near.
     const m=s.fog,hex=a=>Math.round(255*clamp(a,0,1)).toString(16).padStart(2,'0');
@@ -3429,13 +3529,23 @@ function press(id){
   const nearLanding=s.mode==='flight'&&hit&&!s.ps[hit.index].end&&s.flight.t+hit.dt-s.t<.21;
   const nearReset=s.mode==='return'&&s.t-s.missed>.22;
   const nearGlide=s.mode==='glide'&&s.glide.t+s.glide.dur-s.t<.21;
-  if(!nearLanding&&!nearReset&&!nearGlide&&!charge(s))return;
+  const wasCaught=s.mode==='caught';
+  if(!nearLanding&&!nearReset&&!nearGlide&&!charge(s)){
+    // In the air, a hold opens the scarf (when the lab toggle is on).
+    if(progress.glide&&s.mode==='flight'&&scarf(s,true)){moved=true;input=id;invalidate();return}
+    return;
+  }
+  if(wasCaught&&s.blind){
+    message('Two perfect landings to break free',1.8);play('save');
+    burst(player(s).x,player(s).y-8,['#b8a9ff','#fff6c4','#ffffff'],22,1.4);
+  }
   moved=true;input=id;
   if(progress.sound){unlock();syncMix()}
 }
 function lift(id){
   if(input!==id||panel)return;
   step(performance.now());input=null;
+  if(s.flight?.open){scarf(s,false);invalidate();return}
   // iPhone only lets sound start when a touch ends, so ask again here.
   if(progress.sound){unlock();syncMix()}
   const shot=energy(s);
@@ -3491,7 +3601,7 @@ function openPanel(kind){
     const b=document.createElement('button');
     if(!menu.firstChild)b.className='primary';
     b.textContent=name;b.onclick=click;
-    const sprite={'Endless':'endless','Levels':'levels','Choose level':'levels','Next level':'resume','Play again':'retry','Daily run':'daily','Beat a score':'rival','Back':'back','Resume':'resume','Try again':'retry','Try a scarf':'scarf','Restart run':'retry','Restart level':'retry','Modes':'modes','Scarves':'scarf','Starbook':'goals','Challenge a friend':'share','Choose music':'music','Change music':'music','Done':'back','Start run':'resume'}[name];
+    const sprite={'Endless':'endless','Levels':'levels','Choose level':'levels','Next level':'resume','Play again':'retry','Daily run':'daily','Beat a score':'rival','Back':'back','Resume':'resume','Try again':'retry','Try a scarf':'scarf','Restart run':'retry','Restart level':'retry','Modes':'modes','Scarves':'scarf','Starbook':'goals','Challenge a friend':'share','Choose music':'music','Change music':'music','Done':'back','Start run':'resume','Scarf glide':'scarf'}[name];
     if(sprite){b.append(charm(sprite));b.classList.add('illustrated')}
     if(aside){
       b.classList.add('split');
@@ -3559,9 +3669,23 @@ function openPanel(kind){
     action('Daily run',()=>reset(0,true,'daily'),'Best '+bestDaily()+' pts');
     action('Levels',()=>openPanel('map'),progress.cleared+' / 12');
     action('Beat a score',()=>openPanel('target'),target?'Beat '+target+' '+unit():'Set a target');
+    action('Scarf glide',()=>{progress.glide=!progress.glide;persist();openPanel('challenges')},progress.glide?'On  ·  hold in the air to float':'Off  ·  try it');
     action(results?'Back':'Resume',returnToPlay);
     report([[progress.endless,'Farthest'],[progress.endlessChain,'Best chain'],[progress.lifetime,'Islands']]);
-    tip.textContent='Endless rewards precision. Daily gives you ten jumps. Levels have checkpoints.';
+    // The lanterns: one per land reached, in that land's colour.
+    const row=document.createElement('div');row.className='lanterns';
+    const lit=zones.filter((z,k)=>progress.lands&(1<<k)).length;
+    row.setAttribute('aria-label','Lands reached: '+lit+' of 8');
+    zones.forEach((z,k)=>{
+      const on=!!(progress.lands&(1<<k)),cv=sheet(9,14);
+      box(cv,4,5,1,9,'#2a1a3e');box(cv,2,5,5,1,'#2a1a3e');
+      box(cv,2,0,5,6,'#3b2a4e');box(cv,3,1,3,4,on?z.blooms[0]:'#4a3b5c');
+      if(on){box(cv,4,2,1,1,'#fff6d6');cv.globalAlpha=.35;box(cv,0,0,9,7,z.blooms[0]);cv.globalAlpha=1}
+      cv.canvas.className='pixel';cv.canvas.title=z.name+(on?'':'  ·  not yet');
+      row.append(cv.canvas);
+    });
+    stats.append(row);
+    tip.textContent=lit<8?'Endless rewards precision. Daily gives you ten jumps. Each land you reach lights a lantern.':'All eight lanterns lit. The Lantern scarf is yours.';
   }else if(kind==='target'){
     heading('RIVAL','Endless');
     const box=document.createElement('input');
@@ -3643,6 +3767,7 @@ function openPanel(kind){
     report([[s.best,'Best score'],[s.visited,'Islands'],[s.longest,'Best chain']]);
     const strip=recap();if(strip)stats.append(strip);
     if(s.closeCalls)award(s.closeCalls+(s.closeCalls===1?' close call':' close calls')+'  ·  half a second from the dusk',charm('endless'));
+    if(s.freed>0)award('Second wind  ·  broke out of the dark',charm('star'));
     if(s.saves)award('Charm spent  ·  '+(s.saves===1?'one fall forgiven':s.saves+' falls forgiven'),charm('star'));
     if(!daily&&s.visited>=10&&Math.floor(s.visited/10)>Math.floor(s.initialFar/10))award('New land  ·  '+zoneOf(s.visited).name,charm('endless'));
     if(daily)award(s.visited+' of 10 islands  ·  '+s.exact+' perfect');
