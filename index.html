@@ -231,30 +231,43 @@ input[type=range]{width:100%;height:28px;cursor:pointer;accent-color:#ffbf79;mar
 (()=>{
 const bundle_physics=(()=>{
 // World units are art pixels. Time is in seconds.
-const GRAVITY = 640;
+const GRAVITY=1000;
+// Launch speeds scale with gravity, so every distance matches the original 640 tuning.
+const K=Math.sqrt(GRAVITY/640);
+// Level marks: L and R put thorns on the near or far edge, B on both. C cracks the rock.
+function mark(w,tag){
+  if(!tag)return {};
+  const s=4*(w>=34?3:2),out={};
+  if(tag.includes('B'))out.thorn=[s,s];
+  else if(tag.includes('L'))out.thorn=[s,0];
+  else if(tag.includes('R'))out.thorn=[0,s];
+  if(tag.includes('C'))out.crumble=true;
+  return out;
+}
 const levels = [
   ['First light', [115,-16,62], [104,13,51], [118,-22,53], [99,-5,61], [122,18,48], [111,-24,43], [103,-10,70]],
   ['Stepping stones', [94,8,52], [135,-23,42], [97,-16,38], [118,14,53], [130,-22,38], [102,15,33], [125,12,64]],
   ['Drift', [110,-5,48,'x'], [110,11,40], [126,-20,44,'x'], [100,14,52], [127,8,36,'x'], [119,-21,32], [90,-9,35], [140,-14,64]],
   ['Twin peaks', [101,-24,43], [126,-23,32], [122,14,34,'x'], [116,21,54], [110,-17,36,'x'], [110,-26,30], [135,9,33,'x'], [105,16,64]],
-  ['Updraft', [107,-8,42,'y'], [125,-14,34], [105,18,38,'y'], [130,-15,52], [100,1,34,'y'], [128,-22,30], [104,12,32,'y'], [131,17,64]],
-  ['Silk road', [103,13,33], [135,-18,32,'x'], [117,12,30,'y'], [125,-19,27], [104,-11,50], [99,-10,28,'y'], [144,12,30,'x'], [110,19,29], [126,-18,62]],
-  ['Wind chimes', [118,-6,30,'x'], [108,14,34,'x'], [117,-22,28], [101,10,32,'y'], [126,-11,48], [120,-7,31,'x'], [105,12,27,'y'], [117,-14,30,'x'], [112,-10,62]],
-  ['High tide', [123,-10,30,'y'], [109,-3,25,'y'], [114,15,28,'y'], [125,-12,26], [104,-21,48], [125,5,25,'y'], [99,10,26,'y'], [133,-5,24,'y'], [105,17,28], [121,-14,60]],
-  ['Firefly trail', [124,-4,25,'x'], [102,-13,24], [98,-21,23], [117,8,30,'x'], [130,15,48], [105,7,26,'y'], [133,-16,23,'x'], [119,16,24,'y'], [99,-15,22], [139,-17,60]],
-  ['Half moon', [128,10,26,'x'], [119,-26,23], [94,2,21,'x'], [119,13,25,'y'], [131,-17,46], [108,-7,24,'x'], [115,14,26,'x'], [111,-9,22,'y'], [127,0,21,'x'], [118,-18,60]],
-  ['Night flight', [117,-22,23,'y'], [99,9,20,'x'], [126,17,21,'y'], [126,-19,21], [95,-13,19,'x'], [129,7,46], [133,8,23,'x'], [102,2,20,'y'], [119,-13,22,'x'], [99,-8,19,'y'], [128,14,60]],
-  ['Daybreak', [100,4,20,'x'], [139,-19,18], [113,18,21,'x'], [117,-4,19,'y'], [119,-21,17], [104,16,44], [122,-11,20,'x'], [109,-3,17,'y'], [124,6,19,'x'], [107,8,17,'x'], [112,-8,17,'y'], [130,-15,62]]
+  ['Updraft', [107,-8,42,'y'], [125,-14,34,null,'R'], [105,18,38,'y'], [130,-15,52], [100,1,34,'y'], [128,-22,30,null,'L'], [104,12,32,'y'], [131,17,64]],
+  ['Silk road', [103,13,33,null,'R'], [135,-18,32,'x'], [117,12,30,'y'], [125,-19,27,null,'L'], [104,-11,50], [99,-10,28,'y'], [144,12,30,'x'], [110,19,29,null,'L'], [126,-18,62]],
+  ['Wind chimes', [118,-6,30,'x'], [108,14,34,'x'], [117,-22,28,null,'C'], [101,10,32,'y'], [126,-11,48], [120,-7,31,'x','R'], [105,12,27,'y','L'], [117,-14,30,'x'], [112,-10,62]],
+  ['High tide', [123,-10,30,'y'], [109,-3,25,'y','R'], [114,15,28,'y'], [125,-12,26,null,'C'], [104,-21,48], [125,5,25,'y'], [99,10,26,'y','L'], [133,-5,24,'y'], [105,17,28,null,'C'], [121,-14,60]],
+  ['Firefly trail', [124,-4,25,'x'], [102,-13,24,null,'L'], [98,-21,23,null,'C'], [117,8,30,'x'], [130,15,48], [105,7,26,'y','R'], [133,-16,23,'x'], [119,16,24,'y'], [99,-15,22,null,'B'], [139,-17,60]],
+  ['Half moon', [128,10,26,'x'], [119,-26,23,null,'C'], [94,2,21,'x'], [119,13,25,'y','R'], [131,-17,46], [108,-7,24,'x','LC'], [115,14,26,'x'], [111,-9,22,'y','B'], [127,0,21,'x'], [118,-18,60]],
+  ['Night flight', [117,-22,23,'y'], [99,9,20,'x','R'], [126,17,21,'y'], [126,-19,21,null,'C'], [95,-13,19,'x'], [129,7,46], [133,8,23,'x','B'], [102,2,20,'y'], [119,-13,22,'x','LC'], [99,-8,19,'y'], [128,14,60]],
+  ['Daybreak', [100,4,20,'x'], [139,-19,18,null,'R'], [113,18,21,'x','C'], [117,-4,19,'y','L'], [119,-21,17], [104,16,44], [122,-11,20,'x','B'], [109,-3,17,'y'], [124,6,19,'x','C'], [107,8,17,'x'], [112,-8,17,'y'], [130,-15,62]]
 ].map(([name,...steps],level)=>{
   let x=0,y=0;
   const n=steps.length, checkpoint=Math.ceil(n/2);
   const stars=[1,checkpoint-1,n-1];
-  const platforms=[{x,y,w:92,star:-1,start:true},...steps.map(([dx,dy,w,axis],i)=>({
-    x:x+=dx,y:y+=dy,w,axis,
+  const platforms=[{x,y,w:92,star:-1,start:true},...steps.map(([dx,dy,w,axis,tag],i)=>({
+    x:x+=dx,y:y+=dy,w,axis:axis||undefined,
     phase:(i*5.13+level*2.37)%6.283,
     amp:(axis==='x'?10:8)+Math.floor(level*0.48),
     freq:1.65 + level*.155 + Math.sin(i*1.6)*.28,
-    star:stars.indexOf(i+1), flag:i+1===checkpoint, end:i+1===n
+    star:stars.indexOf(i+1), flag:i+1===checkpoint, end:i+1===n,
+    ...mark(w,tag)
   }))];
   return {name,platforms,checkpoint};
 });
@@ -266,12 +279,17 @@ function position(p,t){
 
 function launch(q){
   const height=22 + q*55;
-  return {vx:74 + q*103,vy:-Math.sqrt(2*GRAVITY*height)};
+  return {vx:K*(74 + q*103),vy:-Math.sqrt(2*GRAVITY*height)};
 }
+// Seconds from empty to full power. Quicker as the course gets harder.
+function rise(level){return .94-level*.022}
 function power(time,level){
-  const beat=(time/(1.14-level*.021))%2;
+  const beat=(time/rise(level))%2;
   return Math.min(beat,2-beat);
 }
+// Cracked rock gives way this long after the first landing on it:
+// one full charge, plus half a second to react.
+function hold(level){return rise(level)+.5}
 // Thorns are crystal strips outside the clean width. Landing on one ends the run.
 function thorned(p,diff){
   if(!p.thorn)return 0;
@@ -309,7 +327,7 @@ function impact(level,from,t,q,ps=levels[level].platforms) {
   return first;
 }
 
-return {GRAVITY,levels,position,launch,power,thorned,sample,hit,impact};
+return {GRAVITY,levels,position,launch,rise,power,hold,thorned,sample,hit,impact};
 })();
 const bundle_paint=(()=>{
 // Tiny pixel-art primitives. All scenery gets rasterized at world resolution.
@@ -359,12 +377,13 @@ function stamp(c,rows,x,y,pal,size=1){
 return {sheet,clamp,random,box,line,oval,glow,sparkle,stamp};
 })();
 const bundle_run=(()=>{
-const {levels,position,impact,power,launch,sample,thorned,GRAVITY} = bundle_physics;
+const {levels,position,impact,power,launch,sample,thorned,hold,GRAVITY} = bundle_physics;
 const {clamp} = bundle_paint;
 
 function newRun(level,checkpoint=0){
   return {level,ps:levels[level].platforms,i:checkpoint,save:checkpoint,t:0,charge:null,mode:'ground',
-    flight:null,land:null,attempts:0,falls:0,visited:0};
+    flight:null,land:null,glide:null,attempts:0,falls:0,visited:0,
+    cracked:null,gone:{},crumbled:false,spiked:0,charm:false,saves:0};
 }
 function charge(s){
   if(s.mode!=='ground'||s.charge!==null)return false;
@@ -385,36 +404,79 @@ function release(s){
   return true;
 }
 function resetPoint(s){
-  s.mode='ground';s.flight=s.land=s.charge=null;s.i=s.save;
+  s.mode='ground';s.flight=s.land=s.charge=s.glide=null;s.i=s.save;
+  s.cracked=null;s.gone={};s.crumbled=false;s.spiked=0;
+}
+const abs=(s,i)=>i+(s.base||0);
+// A fall, a thorn or crumbling rock ends the run, unless a charm is held.
+// The charm carries the rabbit onto the island it was trying for, and is spent.
+function fail(s,pos,to,emit){
+  if(s.charm&&s.ps[to]){
+    s.charm=false;s.saves++;s.flight=null;s.charge=null;s.spiked=0;s.crumbled=false;
+    s.glide={x:pos.x,y:pos.y,to,t:s.t,dur:.55};
+    s.mode='glide';
+    emit('rescue',pos);
+    return;
+  }
+  s.mode='return';s.falls++;s.missed=s.t;
+  emit('fail',pos);
+}
+function arrive(s,index,pos,emit,rescued=false){
+  s.mode='ground';s.flight=null;s.glide=null;
+  if(index===s.i){emit('land',pos);return}
+  // Leaving cracked rock lets it fall behind.
+  if(s.cracked&&s.cracked.at===abs(s,s.i)){
+    s.gone[s.cracked.at]=s.t;s.cracked=null;
+    emit('crumble',position(s.ps[s.i],s.t));
+  }
+  s.i=index;s.visited++;
+  const p=s.ps[index];
+  if(p.crumble&&!s.cracked)s.cracked={at:abs(s,index),since:s.t};
+  const centered=!rescued&&Math.abs(s.land.diff)<=Math.min(12,p.w*.31+1);
+  if(p.flag)s.save=s.i;
+  if(p.end)s.mode='finish';
+  emit(p.end?'win':p.flag?'flag':p.star>=0&&centered?'gem':'land',pos);
 }
 function advance(s,dt,emit){
   s.t+=dt;
+  // Cracked rock gives way a fixed time after the first landing on it.
+  if(s.cracked&&s.t-s.cracked.since>=hold(s.level)){
+    const idx=s.cracked.at-(s.base||0);
+    s.gone[s.cracked.at]=s.t;s.cracked=null;
+    const pos=position(s.ps[idx],s.t);
+    emit('crumble',pos);
+    if(s.mode==='ground'&&s.i===idx){
+      s.crumbled=true;s.charge=null;
+      fail(s,pos,idx+1,emit);return;
+    }
+  }
   if(s.mode==='flight'){
     const f=s.flight,a=f.hit,d=s.t-f.t;
     if(a&&d>=a.dt){
       const p=s.ps[a.index];
       const pos=position(p,f.t+a.dt);
       const diff=a.x-pos.x;
+      if(a.index===s.i&&s.gone[abs(s,a.index)]!=null){
+        // The island fell away during a hop that was coming back to it.
+        fail(s,{x:a.x,y:pos.y},s.i+1,emit);return;
+      }
       if(thorned(p,diff)){
         s.land={time:f.t+a.dt,diff,at:a.index,forward:a.index!==s.i,spiked:true};
         s.spiked=diff<0?-1:1;
-        s.mode='return';s.falls++;s.missed=s.t;
-        emit('fail',{x:a.x,y:pos.y});return;
+        fail(s,{x:a.x,y:pos.y},a.index,emit);return;
       }
       s.land={time:f.t+a.dt,diff,forward:a.index!==s.i};
-      s.mode='ground';s.flight=null;
-      if(a.index===s.i){emit('land',pos);return}
-      s.i=a.index;s.visited++;
-      const centered=Math.abs(diff)<=Math.min(12,p.w*.31+1);
-      if(p.flag)s.save=s.i;
-      if(p.end)s.mode='finish';
-      emit(p.end?'win':p.flag?'flag':p.star>=0&&centered?'gem':'land',pos);
+      arrive(s,a.index,pos,emit);
     }else if(!a){
       const pos=sample(f.x,f.y,f.vx,f.vy,d);
-      if(pos.y>f.y+63){
-        s.mode='return';s.falls++;s.missed=s.t;
-        emit('fail',pos);
-      }
+      if(pos.y>f.y+63)fail(s,pos,s.i+1,emit);
+    }
+  }else if(s.mode==='glide'){
+    const g=s.glide;
+    if(s.t-g.t>=g.dur){
+      const pos=position(s.ps[g.to],s.t);
+      s.land={time:s.t,diff:0,forward:g.to!==s.i,rescued:true};
+      arrive(s,g.to,pos,emit,true);
     }
   }else if(s.mode==='return'&&s.t-s.missed>.43){
     resetPoint(s);emit('back',position(s.ps[s.i],s.t));
@@ -423,6 +485,12 @@ function advance(s,dt,emit){
   }
 }
 function player(s){
+  if(s.glide){
+    // The charm lifts the rabbit in a soft arc onto the island.
+    const g=s.glide,u=clamp((s.t-g.t)/g.dur,0,1),e=1-(1-u)**3;
+    const to=position(s.ps[g.to],s.t);
+    return {x:g.x+(to.x-g.x)*e,y:g.y+(to.y-g.y)*e-Math.sin(u*Math.PI)*22,v:0};
+  }
   if(s.flight){
     const f=s.flight,dt=Math.min(s.t,s.mode==='return'?s.missed:Infinity)-f.t;
     const pos=sample(f.x,f.y,f.vx,f.vy,dt);
@@ -564,6 +632,22 @@ function makeIsland(p,seed,viewW){
       }
     }
     box(c,u,length,1,2,'#a14691');
+  }
+  if(p.crumble){
+    // Cracked rock: an ashen face, deep fissures and loose chips about to fall.
+    c.globalAlpha=.2;box(c,-L,2,w,depth*.9,'#b9b1c9');c.globalAlpha=1;
+    for(let k=0;k<3;k++){
+      let x=Math.round(-L+(k+.5)*w/3+(r()-.5)*6);
+      const len=Math.round(depth*(.45+r()*.35)*profile((x+L)/w));
+      for(let y=1;y<len;y+=2){
+        if(r()<.6)x+=r()<.5?-1:1;
+        box(c,x,y,1,2,'#0d0718');box(c,x+1,y,1,2,'#6e4f86');
+        if(y%6===0)box(c,x-1,y,1,1,'#0d0718');
+      }
+      box(c,x-1,len,3,1,'#0d0718');
+      box(c,x,len+2+Math.floor(r()*3),1,1,'#4b3561');
+    }
+    for(let j=0;j<w*.3;j++){const x=-L+r()*w,y=2+r()*depth*.6;box(c,x,y,1,1,r()<.5?'#c9bfd8':'#1a1030')}
   }
   // Blooming turf, with the brightest pixels on the actual landing plane.
   for(let i=-gl-1;i<=half;i+=2){
@@ -1184,7 +1268,8 @@ function mix(on,notes,pops){
   effects.gain.setTargetAtTime(pops/100,t,.014);
 }
 // Keep the familiar attack and glide, and resolve the swells into the island chord.
-const sounds={jump:[310,770,.135,.047],land:[190,80,.115,.054],gem:[1250,1660,.265,.037],fail:[260,95,.29,.036],spike:[640,70,.2,.06],win:[530,1200,.42,.052],flag:[580,880,.21,.039]};
+const sounds={jump:[310,770,.135,.047],land:[190,80,.115,.054],gem:[1250,1660,.265,.037],fail:[260,95,.29,.036],spike:[640,70,.2,.06],win:[530,1200,.42,.052],flag:[580,880,.21,.039],
+  charm:[660,1320,.42,.05],save:[440,1180,.34,.05],crumble:[140,40,.46,.075],break:[560,330,.17,.028],crack:[900,420,.08,.04]};
 function partial(bus,frequency,gain,life,delay=0,attack=.009,end=frequency){
   const t=audio.currentTime+delay,osc=audio.createOscillator(),amp=audio.createGain();
   osc.type='sine';osc.frequency.setValueAtTime(frequency,t);
@@ -1211,6 +1296,22 @@ function fx(id,index=0,chain=0){
   }else if(id==='spike'){
     a=hz(notes[4]+12);b=hz(notes[0]-12);
     partial(effects,hz(notes[4]+19),.03,.07,0,.003,hz(notes[3]));
+  }else if(id==='charm'){
+    // A rising arpeggio through the chord, ending high.
+    for(let j=0;j<5;j++)partial(effects,hz(notes[j]+12),.03,.32,j*.055,.005);
+    a=hz(notes[0]+24);b=hz(notes[4]+24);
+  }else if(id==='save'){
+    a=hz(notes[1]);b=hz(notes[4]+12);
+    partial(effects,hz(notes[3]+12),.025,.3,.09,.01);
+  }else if(id==='crumble'){
+    // A low rumble with a scatter of cracks.
+    a=hz(notes[0]-24);b=hz(notes[0]-36);
+    for(let j=0;j<7;j++)partial(effects,220+(j*127)%500,.022,.05,j*.018,.002,120+(j*61)%200);
+  }else if(id==='break'){
+    a=hz(notes[2]);b=hz(notes[1]-5);
+    partial(effects,hz(notes[0]),.02,.2,.07,.01,hz(notes[0]-7));
+  }else if(id==='crack'){
+    a=hz(notes[4]+24);b=hz(notes[2]);
   }
   partial(effects,a,volume,length,0,.008,b);
   if(chain>0&&['land','gem','win','flag'].includes(id))
@@ -1264,7 +1365,7 @@ const {backing,chordOf,partial,hz} = bundle_ui;
 // The soundtrack. A quiet pulse that plays the current island's chord, so it
 // always agrees with the jump and landing notes. Nothing here can delay a jump:
 // a jump tells the music when it will land, and the music moves to meet it.
-const STEP=.26,AHEAD=.13;
+let STEP=.26;const AHEAD=.13;
 // Eight steps to a bar. Numbers are chord tones, 5 and up are an octave higher.
 const figures=[
   [1,3,2,4,3,2,4,-1],
@@ -1334,8 +1435,10 @@ function takeoff(seconds){
   meet={at:now+seconds,step:seconds/parts,n:0};
   next=now+meet.step;
 }
-function touchdown(island,perfect){
+function touchdown(island,perfect,level=0){
   index=island;chain=perfect;meet=null;count=0;resting=false;
+  // The pulse quickens as the course gets harder.
+  STEP=.26-.06*Math.min(1,level/11);
   const b=backing();
   if(b&&awake)next=b.ctx.currentTime;
 }
@@ -1344,7 +1447,7 @@ function settle(){
   const b=backing();
   if(b&&awake)next=b.ctx.currentTime+.55;
 }
-function overture(){index=0;chain=0;meet=null;count=0;resting=false}
+function overture(){index=0;chain=0;meet=null;count=0;resting=false;STEP=.26}
 
 return {groove,takeoff,touchdown,settle,overture};
 })();
@@ -1361,7 +1464,7 @@ function perfectRadius(p){
 // Each later row is a five-jump rhythm in charge fractions, not fixed distances.
 const opener=[
   [.68,-16,58],[.51,14,54],[.75,-16,50],[.58,9,46,'x'],[.72,-13,43],
-  [.56,19,41],[.72,-14,40,'y'],[.73,-7,38],[.54,18,36,'x'],[.76,-8,40]
+  [.56,19,41],[.72,-14,40,'y'],[.76,-8,38]
 ];
 const rhythms=[
   [.55,.81,.55,.81,.65], [.79,.49,.79,.62,.72], [.52,.68,.82,.54,.76],
@@ -1375,16 +1478,27 @@ function rangeAt(q,dy){
   const {vx,vy}=launch(q);
   return vx*(Math.sqrt(vy*vy+2*GRAVITY*dy)-vy)/GRAVITY;
 }
+// Thorns: a far-edge lesson on 9, a near-edge lesson on 12, then by chance.
+// Both edges from 51. Never two thorned islands in a row before 41.
 function thornsAt(i,seed,w,prev){
-  if(i<12||i<41&&prev.thorn)return null;
+  if(i<9||i<41&&prev.thorn)return null;
   const t=random((seed^Math.imul(i,7919))>>>0);
   for(let j=0;j<3;j++)t();
-  const chance=i<16?0:i<41?.3:i<81?.45:.55;
-  const both=i>=61&&t()<.35;
-  if(!(i===12||i===15||t()<chance))return null;
+  const chance=i<13?0:i<41?.35:i<81?.45:.55;
+  const both=i>=51&&t()<.35;
+  if(!(i===9||i===12||t()<chance))return null;
   const s=4*(w>=34?3:2);
-  const right=i===12||i!==15&&t()<.5;
+  const right=i===9||i!==12&&t()<.5;
   return both?[s,s]:right?[0,s]:[s,0];
+}
+// Cracked rock: a lesson on 16, then by chance. It comes in runs later on,
+// and only shares an island with thorns deep in the run.
+function cracksAt(i,seed,prev,thorn){
+  if(i<16||thorn&&i<61)return false;
+  const r=random((seed^Math.imul(i,104729))>>>0);
+  for(let j=0;j<3;j++)r();
+  const chance=i<41?(prev.crumble?0:.2):i<81?(prev.crumble?.5:.3):(prev.crumble?.55:.35);
+  return i===16||r()<chance;
 }
 function endlessIsland(i,seed,prev,r){
   const slot=(i-1)%5,bar=Math.floor((i-1)/5);
@@ -1396,11 +1510,13 @@ function endlessIsland(i,seed,prev,r){
   const dy=lesson?lesson[1]:Math.round((r()-.5)*(24+20*difficulty)-prev.y*.22);
   const y=clamp(prev.y+dy,-38,18);
   let w=lesson?lesson[2]:Math.round(16+32*Math.exp(-i/27)+r()*2+(slot===4?2:0));
-  // Thorns: crystal strips on one edge from island 12, both edges deep in the run.
-  // Their own seed leaves the route as it was. The flowers stay safe and the
-  // centre never moves, so a perfect landing is always a safe landing.
+  // Thorns and cracks use their own seeds, so they leave the route as it was.
+  // The flowers stay safe and the centre never moves: a perfect landing is
+  // always a safe landing.
   const thorn=lesson?null:thornsAt(i,seed,w,prev);
   if(thorn&&w-(thorn[0]&&thorn[1]?3:2)>=16)w-=thorn[0]&&thorn[1]?3:2;
+  const crumble=!lesson&&cracksAt(i,seed,prev,thorn);
+  if(crumble&&i<41)w+=2;
   const bank=motion[i<21?0:i<41?1:i<81?2:bar%3===0?2:3];
   const marker=lesson?lesson[3]:bank[(bar+pattern)%bank.length][slot];
   const axis=marker==='x'||marker==='y'?marker:null;
@@ -1415,8 +1531,17 @@ function endlessIsland(i,seed,prev,r){
   const prior=prev.startPoint;
   const near=prior?prior.x+rangeAt(1,y+sy-prior.y)+sx+w/2+(thorn?thorn[0]:0)+3:prev.x;
   const x=clamp(Math.round(prev.x+rangeAt(beat,y-prev.y)),Math.ceil(near),Math.floor(far));
-  return {x,y,w,thorn,star:-1,axis,amp,freq,phase:r()*Math.PI*2,end:false,
+  return {x,y,w,thorn,crumble,star:-1,axis,amp,freq,phase:r()*Math.PI*2,end:false,
     startPoint:{x:prev.x+px,y:prev.y-py}};
+}
+// The daily course keeps its old positions. Thorns on one edge from island 4.
+function dailyThorns(i,seed,w){
+  if(i<4||i===10)return null;
+  const t=random((seed^Math.imul(i,7919))>>>0);
+  for(let j=0;j<3;j++)t();
+  if(t()>=.35)return null;
+  const s=4*(w>=34?3:2);
+  return t()<.5?[0,s]:[s,0];
 }
 // Positions are deterministic inside a course. Each gap is independently seeded.
 // Moving targets never have to be chased on both axes at once.
@@ -1432,18 +1557,21 @@ function nextIsland(i,seed,prev,daily){
   const dx=end?132:Math.floor(108+margin+r()*(26-2*margin));
   const dy=Math.round(clamp((r()-.5)*38-prev.y*.18,-17,17));
   return {x:prev.x+dx,y:clamp(prev.y+dy,-43,23),w:width,star:-1,axis,
-    amp:8+Math.floor(tier*.6),freq:1.55+tier*.18+r()*.28,phase:r()*6.283,end};
+    amp:8+Math.floor(tier*.6),freq:1.55+tier*.18+r()*.28,phase:r()*6.283,end,thorn:dailyThorns(i,seed,width)};
 }
 function course(mode,day=today()){
   const daily=mode==='daily',s=newRun(daily?5:0);
   s.kind=mode;s.day=day;s.seed=daily?Number(day.split('-').join('')):43841;
   s.ps=[s.ps[0]];s.base=0;
   for(let i=1;i<=10;i++)s.ps.push(nextIsland(i,s.seed,s.ps[i-1],daily));
+  // Every daily has at least one thorned island.
+  if(daily&&!s.ps.some(p=>p.thorn))s.ps[7].thorn=[0,4*(s.ps[7].w>=34?3:2)];
   return s;
 }
 function extend(s){
   // Only retain the islands close to the player, even on a very long run.
   while(s.i>4){s.ps.shift();s.base++;s.i--}
+  for(const k in s.gone)if(Number(k)<s.base)delete s.gone[k];
   s.level=Math.min(11,Math.floor(s.visited/8));
   while(s.ps.length<=s.i+8){
     s.ps.push(nextIsland(s.base+s.ps.length,s.seed,s.ps[s.ps.length-1],false));
@@ -1462,7 +1590,7 @@ const scarves=[
 function starTotal(p){return p.marks.reduce((a,n)=>a+(n&1)+((n>>1)&1)+((n>>2)&1),0)}
 function points(chain){return 100+(chain?25+Math.min(5,chain-1)*5:0)}
 
-return {today,perfectRadius,thornsAt,nextIsland,course,extend,scarves,starTotal,points};
+return {today,perfectRadius,thornsAt,cracksAt,nextIsland,course,extend,scarves,starTotal,points};
 })();
 const bundle_glow=(()=>{
 const {sheet,box,oval,glow,sparkle,stamp,random,clamp} = bundle_paint;
@@ -1997,7 +2125,7 @@ function atlas(lights){
 return {fresh,tasks,stars,record,signNames,constellation,atlas};
 })();
 const bundle_hudpaint=(()=>{
-const {sheet,box,sparkle,clamp} = bundle_paint;
+const {sheet,box,sparkle,clamp,glow} = bundle_paint;
 const {charm} = bundle_ornaments;
 const {$,font,icon,label} = bundle_ui;
 const {stars} = bundle_book;
@@ -2140,6 +2268,17 @@ function showHud(s,p,rival,playing,showHint,msg,reduce){
       const mx=Math.round(center-offset+cw/2+12),mh=Math.round(short?20:26*k),my=numberY+Math.round((nh-mh)*.5);
       bezel(c,mx,my,mw,mh,s.factor===5?1:s.factor===1?0:2);
       type(c,'X'+s.factor,mx+mw/2,my+Math.round(mh*.235),Math.round(mh*.54),s.factor===5?'#fffbbb':s.factor===1?'#ffebd7':'#cdfff2',mw-8,true,2);
+      // The streak meter: five stars fill with perfect landings. Five earn a charm.
+      const sy=my+mh+Math.round(6*k),sx=mx+Math.round(6*k),step=Math.round((mw-12*k)/4);
+      for(let j=0;j<5;j++){
+        const lit=j<Math.min(5,s.chain);
+        sparkle(c,sx+j*step,sy,lit?Math.round(2.5*k):1,lit?(s.charm?'#fff0a8':gold):'#5d4f85',lit?'#fffad7':'#8f80b5');
+      }
+      if(s.charm){
+        const size=Math.round(16*k),cx=mx+mw+Math.round(7*k);
+        glow(c,cx+size/2,my+mh/2,size,'#ffd97a77');
+        spr(c,'star',cx,my+Math.round((mh-size)/2),size);
+      }
     }
   }else{
     const width=Math.round((short?121:163)*k);
@@ -2211,7 +2350,7 @@ const bundle_game=(()=>{
 const {charm,panorama} = bundle_ornaments;
 const {tasks,fresh,stars,record,atlas,constellation} = bundle_book;
 const {showHud,gainTag,resultBanner} = bundle_hudpaint;
-const {levels,position,launch,impact,sample,thorned,GRAVITY} = bundle_physics;
+const {levels,position,launch,impact,sample,thorned,hold,GRAVITY} = bundle_physics;
 const {newRun,charge,energy,release,advance,player} = bundle_run;
 const {clamp,box,glow,line,oval,sparkle} = bundle_paint;
 const {scenery} = bundle_vista;
@@ -2243,6 +2382,7 @@ const toBeat=(goal,current,distance=false)=>distance?goal+1-current:10*Math.floo
 const progress={
   book:fresh(today(),data.book),lights:valid(data.lights),bestScore:valid(data.bestScore),
   lifetime:valid(data.lifetime),endlessChain:valid(data.endlessChain),thorns:valid(data.thorns),
+  charms:valid(data.charms),cracks:valid(data.cracks),
   bed:valid(data.bed??72,100),
   unlocked:valid(data.unlocked,11), cleared:valid(data.cleared,12),
   level:valid(data.level,valid(data.unlocked,11)),sound:data.sound!==false,
@@ -2301,7 +2441,7 @@ function drawHud(){
   $('chase').hidden=!endless||!target||chaseValue()>target;
   $('chase').textContent=$('chase').hidden?'':'Beat '+target+' '+unit()+'  ·  '+toBeat(target,chaseValue(),byDistance)+' to go';
   $('chain').hidden=!s.visited;
-  $('chain').textContent=endless?'×'+s.factor+' multiplier. '+s.chain+' perfect in a row.':s.chain+' perfect';
+  $('chain').textContent=(endless?'×'+s.factor+' multiplier. '+s.chain+' perfect in a row.':s.chain+' perfect')+(s.charm?' Charm ready.':'');
 }
 function topLayer(){
   if(!dirty)return;dirty=false;
@@ -2379,20 +2519,29 @@ function reward(){
 }
 function scoreLanding(type,pos){
   const p=s.ps[s.i];
-  const previous=scarves.map(a=>a.have(progress));
-  s.precise=s.land.forward&&Math.abs(s.land.diff)<=perfectRadius(p);
+  const previous=scarves.map(a=>a.have(progress)),had=s.chain;
+  s.precise=s.land.forward&&!s.land.rescued&&Math.abs(s.land.diff)<=perfectRadius(p);
+  if(p.crumble&&s.land.forward)play('crack');
   if(s.precise){
     s.chain++;s.longest=Math.max(s.longest,s.chain);s.exact++;
     progress.bestChain=Math.max(progress.bestChain,s.chain);
     if(s.chain===3)s.startLight=s.t;
     if(s.chain===4&&s.kind==='endless')burst(pos.x,pos.y-17,['#fff5ac','#ffaf77','#ffefc1'],16,1.1);
     reward();burst(pos.x,pos.y-6,['#fff5c3','#ffdd67',scarves[progress.scarf].ink[2]],s.chain===3?38:13,s.chain===3?1.8:1.1);
+    // Five in a row earn a charm: one fall forgiven, then it must be earned again.
+    if(s.chain>=5&&!s.charm){
+      s.charm=true;progress.charms++;
+      message('Charm earned  ·  One fall forgiven',1.7);play('charm');
+      burst(pos.x,pos.y-18,['#fff6c4','#ffd36b','#ffffff'],24,1.3);
+    }
   }else{
     s.chain=0;s.factor=1;s.rewardUntil=0;$('reward').hidden=true;
+    // Losing a streak is heard and seen.
+    if(had>=2&&s.land.forward){play('break');burst(pos.x,pos.y-9,['#b2a4d6','#7a68a8','#e6def7'],10,.8)}
     if(!s.level&&s.visited===1&&s.land.forward&&!progress.bestChain)
       message('Release on mint for a perfect jump',2);
   }
-  touchdown(s.visited,s.chain);
+  touchdown(s.visited,s.chain,s.level);
   if(!s.land.forward){
     if(!s.visited&&s.i===0){
       if(s.kind!=='daily'){$('quick').hidden=false;$('hint').style.opacity=1}
@@ -2419,7 +2568,7 @@ function scoreLanding(type,pos){
       const oldBase=s.base;
       extend(s);
       if(p.thorn)progress.thorns++;
-      if(s.ps[s.i+1]?.thorn&&!p.thorn&&progress.thorns<2)message('Thorns ahead  ·  Land on the flowers',1.9);
+      if(s.ps[s.i-1]?.crumble)progress.cracks++;
       if(s.base!==oldBase)islands.shift();
       while(islands.length<s.ps.length){
         const i=islands.length;islands.push(makeIsland(s.ps[i],i+s.base+125,W));
@@ -2433,6 +2582,9 @@ function scoreLanding(type,pos){
       if(s.before<=s.initialBest&&s.score>s.initialBest&&s.initialBest)message('New best  ·  '+s.score+' pts',1.45);
       if(delta)message(stars(progress.book)===3?'All three stars lit!':'Starbook  ·  '+stars(progress.book)+' of 3',1.5);
       if(target&&(byDistance?s.visited===target+1:s.before<=target&&s.score>target))message('Challenge beaten!',1.7);
+      // Hazard warnings come last, so nothing hides them before the jump.
+      if(s.ps[s.i+1]?.thorn&&!p.thorn&&progress.thorns<2)message('Thorns ahead  ·  Land on the flowers',1.9);
+      if(s.ps[s.i+1]?.crumble&&progress.cracks<2)message('Cracked rock ahead  ·  It falls soon after you land',2.2);
     }
   }else{
     if(type==='gem')progress.marks[s.level]|=1<<p.star;
@@ -2454,10 +2606,10 @@ function scoreLanding(type,pos){
   music(type);
   drawHud();persist();
 }
-function burst(x,y,colors,n=12,force=1){
+function burst(x,y,colors,n=12,force=1,down=false){
   if(reduce)return;
   for(let i=0;i<n;i++){
-    particles.push({x,y,dx:(Math.random()-.5)*78*force,dy:-(12+Math.random()*48)*force,
+    particles.push({x,y,dx:(Math.random()-.5)*78*force,dy:down?(8+Math.random()*26)*force:-(12+Math.random()*48)*force,
       color:colors[i%colors.length],life:.23+Math.random()*.34,born:s.t,kind:i%5===0});
   }
 }
@@ -2469,22 +2621,34 @@ function event(type,pos){
     if(!s.i&&s.falls<3)$('hint').style.opacity=1;
     $('quick').hidden=!!s.i;return;
   }
+  if(type==='rescue'){
+    play('save');burst(pos.x,pos.y-6,['#fff9d6','#ffd97a','#ffffff'],30,1.4);
+    message('Saved by your charm',1.3);
+    s.chain=0;s.factor=1;s.rewardUntil=0;$('reward').hidden=true;drawHud();return;
+  }
+  if(type==='crumble'){
+    play('crumble');burst(pos.x,pos.y+5,['#3a2550','#6c4d86','#9b7fb5','#2a1a3e'],22,1.1,true);return;
+  }
   if(type==='fail'){
     settle();play(s.spiked?'spike':'fail');
-    burst(pos.x,pos.y-10,s.spiked?['#e9d8ff','#ff8fb0','#fff6e6']:['#ffd08c','#ff9eb4','#fffbe1'],s.spiked?26:18,1.45);
+    burst(pos.x,pos.y-10,s.spiked?['#e9d8ff','#ff8fb0','#fff6e6']:s.crumbled?['#9b7fb5','#ffd08c','#fffbe1']:['#ffd08c','#ff9eb4','#fffbe1'],s.spiked?26:18,1.45);
     s.chain=0;s.factor=1;s.rewardUntil=0;$('reward').hidden=true;drawHud();
     if(s.kind){
-      const next=s.ps[s.i+1],f=s.flight;
+      const next=s.ps[s.i+1],f=s.flight,back=!!f?.hit&&f.hit.index===s.i;
       if(s.spiked)s.miss='Spiked';
-      else{
+      else if(s.crumbled)s.miss='Crumbled';
+      else if(f&&!back){
         const drop=(-f.vy+Math.sqrt(Math.max(0,f.vy*f.vy+2*GRAVITY*(next.y-f.y))))/GRAVITY;
         const x=position(next,f.t+drop).x;
         s.miss=f.x+f.vx*drop<x?'Too short':'Too far';
-      }
+      }else s.miss='Fell';
       if(s.kind==='endless'){
         const short=s.spiked?s.spiked<0:s.miss==='Too short';
-        ghost={at:s.visited,q:f.power,short};
-        s.hint=s.spiked?(short?'Thorns on the near edge. Hold a little longer.':'Thorns on the far edge. Ease off the power.'):short?'Aim farther along the arc.':'Try a little less power.';
+        ghost=f&&!back?{at:s.visited,q:f.power,short}:null;
+        s.hint=s.spiked?(short?'Thorns on the near edge. Hold a little longer.':'Thorns on the far edge. Ease off the power.'):
+          s.crumbled?'Cracked rock falls soon after you land. Jump sooner.':
+          s.miss==='Fell'?'The rock behind you was already falling.':
+          short?'Aim farther along the arc.':'Try a little less power.';
       }
       s.mode='lost';s.flight=null;input=null;s.endTime=s.t}
     return;
@@ -2501,7 +2665,7 @@ function step(now){
   const dt=Math.min(.085,(now-last)/1000);last=now;
   if(panel)return;
   advance(s,dt,event);
-  if(s.mode==='lost'&&s.t-s.endTime>(s.spiked?.5:.31)){
+  if(s.mode==='lost'&&s.t-s.endTime>(s.spiked?.5:s.crumbled?.75:.31)){
     s.mode='done';results='result';openPanel('result');return;
   }
   s.light+=((s.chain>=3?1:0)-s.light)*(1-Math.exp(-dt*4));
@@ -2614,11 +2778,41 @@ function paint(){
     else {box(c,x,y,1,1,'#ffd582');if(j%5===0)glow(c,x,y,3,'#ff924630')}
   }
   c.globalAlpha=1;c.save();c.translate(xo,yo);
+  const base=s.base||0;
+  let shakeX=0;
   for(let i=0;i<s.ps.length;i++){
-    const p=s.ps[i],{x,y}=position(p,t),sprite=islands[i];
+    const p=s.ps[i],at=position(p,t),sprite=islands[i];
+    let {x,y}=at;
     if(x+xo<-p.w||x+xo>W+p.w)continue;
+    // Cracked rock shakes, sheds dust, then falls away.
+    const fell=s.gone[base+i];
+    let fade=1;
+    if(fell!=null){
+      const d=t-fell;
+      if(d>1.3)continue;
+      y+=Math.round(380*d*d);fade=clamp(1.5-d,0,1);
+    }
+    const cracked=s.cracked&&s.cracked.at===base+i?clamp((t-s.cracked.since)/hold(s.level),0,1):0;
+    if(cracked&&!reduce){
+      x+=Math.round(Math.sin(t*52)*cracked*cracked*2.6);
+      if(Math.random()<cracked*.7)particles.push({x:at.x+(Math.random()-.5)*p.w,y:at.y+6+Math.random()*12,dx:(Math.random()-.5)*10,dy:14+Math.random()*26,color:Math.random()<.5?'#6c4d86':'#3a2550',life:.35+Math.random()*.3,born:t,kind:false});
+      if(s.mode==='ground'&&s.i===i)shakeX=x-at.x;
+    }
     if(p.end)glow(c,x,y-13,32,'#ffcd7b97');
+    c.globalAlpha=fade;
     c.drawImage(sprite.img,Math.round(x)-sprite.ox,Math.round(y)-sprite.top);
+    c.globalAlpha=1;
+    if(cracked){
+      // The timer: a bar under the flowers that empties as the rock gives way.
+      const w=Math.max(16,Math.round(p.w*.8)),bx=Math.round(x-w/2),by=y+5;
+      box(c,bx-1,by-1,w+2,5,'#1a1030');box(c,bx,by,w,3,'#4a2e55');
+      const left=Math.round(w*(1-cracked)),late=cracked>.7&&Math.sin(t*28)>0;
+      if(left>0){box(c,bx,by,left,3,late?'#fff1c8':cracked>.7?'#ff7d6a':'#ffb86b');box(c,bx,by,left,1,'#fff0c2')}
+    }
+    if(fell!=null){
+      if(s.crumbled&&s.i===i&&['return','lost'].includes(s.mode))bunny(c,x,y,t,0,false,0,1,scarves[progress.scarf].ink,false);
+      continue;
+    }
     if(i===s.i+1)aimMark(c,x,y-1,Math.round(perfectRadius(p)),ambient,false);
     if(s.kind==='endless'&&i>s.i)marker(s.base+i,x,y,ambient);
     if(p.flag)flag(c,x-13,y,ambient,s.save>=i);
@@ -2628,7 +2822,8 @@ function paint(){
       box(c,x+Math.cos(j*3.7+ambient)*10,y-v,1,1,'#fff7bc');
     }
   }
-  const pos=player(s),q=energy(s),f=s.flight;
+  const pos=player(s),q=energy(s),f=s.flight,gliding=s.mode==='glide';
+  pos.x+=shakeX;
   if(s.spiked&&s.land?.spiked&&['return','lost'].includes(s.mode)){
     // The ouch. The rabbit sits on the thorns it hit, riding the island.
     const np=position(s.ps[s.land.at],t),x=np.x+s.land.diff;
@@ -2666,8 +2861,20 @@ function paint(){
       }
       c.globalAlpha=1;
     }
+    if(gliding&&!reduce){
+      for(let i=0;i<6;i++){
+        const u=(t*2.3+i/6)%1;c.globalAlpha=1-u;
+        sparkle(c,pos.x-8-u*22+Math.sin(i*2.1)*3,pos.y-10+Math.sin(u*6+i)*5,i%2?2:1,'#fff1b0');
+      }
+      c.globalAlpha=1;
+    }
+    if(s.charm){
+      // The charm: a small star circling the rabbit.
+      const a=ambient*3.1,cx=pos.x-6+Math.cos(a)*13,cy=pos.y-15+Math.sin(a)*5;
+      glow(c,cx,cy,7,'#ffe08a66');sparkle(c,cx,cy,Math.sin(a*2)>0?2:1,'#ffe9a2','#ffffff');
+    }
     const land=s.land?clamp(1-(t-s.land.time)*7,0,1):0;
-    bunny(c,pos.x,pos.y,t,q,!!f,clamp(-pos.v/325,-1,1),land,colors,s.chain>=3);
+    bunny(c,pos.x,pos.y,t,q,!!f||gliding,clamp(-pos.v/325,-1,1),land,colors,s.chain>=3);
   }
   if(s.pop&&s.rewardUntil&&s.mode==='ground'){
     const d=t-s.popTime;
@@ -2696,7 +2903,8 @@ function press(id){
   const hit=s.flight?.hit;
   const nearLanding=s.mode==='flight'&&hit&&!s.ps[hit.index].end&&s.flight.t+hit.dt-s.t<.21;
   const nearReset=s.mode==='return'&&s.t-s.missed>.22;
-  if(!nearLanding&&!nearReset&&!charge(s))return;
+  const nearGlide=s.mode==='glide'&&s.glide.t+s.glide.dur-s.t<.21;
+  if(!nearLanding&&!nearReset&&!nearGlide&&!charge(s))return;
   moved=true;input=id;
   if(progress.sound){unlock();syncMix()}
 }
@@ -2907,6 +3115,7 @@ function openPanel(kind){
     const plaque=document.createElement('div');plaque.className='total';
     plaque.setAttribute('aria-label',s.score+' points');plaque.append(resultBanner(s.score,newBest||wins));stats.append(plaque);
     report([[s.best,'Best score'],[s.visited,'Islands'],[s.longest,'Best chain']]);
+    if(s.saves)award('Charm spent  ·  '+(s.saves===1?'one fall forgiven':s.saves+' falls forgiven'),charm('star'));
     if(daily)award(s.visited+' of 10 islands  ·  '+s.exact+' perfect');
     else{
       if(wins)award('You beat '+target+' by '+(chaseValue()-target)+' '+unit()+'!',charm('crown'));
@@ -2947,7 +3156,7 @@ function openPanel(kind){
     if(unlocked.length)action('Try a scarf',()=>openPanel('closet'));
     action('Modes',()=>openPanel('challenges'));
     tip.textContent=daily?'100 points per island. Perfect chains add up to 50 points per landing.':
-      !s.visited?'Hold to aim. Release on mint to score 2×.':s.spiked?s.hint+' The flowers are always safe.':s.visited<5&&s.longest<2?'Chain center landings for 2×, 3×, 4× and 5×.':(s.hint||'')+' The pink mark shows your last try.';
+      !s.visited?'Hold to aim. Release on mint to score 2×.':s.spiked?s.hint+' The flowers are always safe.':s.crumbled?s.hint+' Cracked rock is marked before you land.':s.visited<5&&s.longest<2?'Chain center landings for 2×, 3×, 4× and 5×.':(s.hint||'')+' The pink mark shows your last try.';
   }else{
     heading('PAUSED');
     action('Resume',closePanel);
@@ -2956,7 +3165,7 @@ function openPanel(kind){
     action('Scarves',()=>openPanel('closet'),scarves[progress.scarf].name);
     if(s.kind==='endless')action('Starbook',()=>openPanel('goals'),stars(progress.book)+' / 3 today');
     else action('Choose level',()=>openPanel('map'));
-    tip.textContent=s.kind==='endless'?'10 points per island. Hit the center for 2×, 3×, 4× and 5×. Landing off-center resets the multiplier.':'Release when the marker turns mint. Three perfect landings in a row light up the sky.';
+    tip.textContent=s.kind==='endless'?'10 points per island. Hit the center for 2×, 3×, 4× and 5×. Five in a row earn a charm that forgives one fall.':'Release when the marker turns mint. Three perfect landings in a row light up the sky.';
   }
   $('panel').scrollTop=0;menu.firstChild.focus({preventScroll:true});
 }
