@@ -1305,24 +1305,30 @@ function hud(){
   $('pause').append(icon('pause'));
 }
 
-let audio,master,music,effects,score,echo=null;
-function songSource(){return [audio,master]}
+let audio,master,music,effects,score,room=null,echo=null,limit=null;
+// The recorded signal is what the speaker gets: after the limiter.
+function songSource(){return [audio,limit||master]}
 function unlock(){
   try{
     if(!audio){
       const A=window.AudioContext||window.webkitAudioContext;
       if(!A)return;
       audio=new A({latencyHint:'interactive'});
-      const limit=audio.createDynamicsCompressor();
-      limit.threshold.value=-12;limit.knee.value=12;limit.ratio.value=4;
+      // A safety limiter: it only catches the rare peak, so the mix never pumps.
+      limit=audio.createDynamicsCompressor();
+      limit.threshold.value=-6;limit.knee.value=4;limit.ratio.value=12;
+      if(limit.attack)limit.attack.value=.002;
+      if(limit.release)limit.release.value=.09;
       master=audio.createGain();music=audio.createGain();effects=audio.createGain();
       master.gain.value=0;music.gain.value=0;effects.gain.value=0;
       score=audio.createGain();score.gain.value=0;score.connect(master);
-      // A soft two-tap echo gives the backing notes some lake air.
+      // One room for everything: a dotted-eighth echo that darkens as it repeats.
       if(audio.createDelay){
-        echo=audio.createDelay(1);const tail=audio.createGain();
-        echo.delayTime.value=.4;tail.gain.value=.22;
-        score.connect(echo);echo.connect(tail);tail.connect(echo);tail.connect(master);
+        room=audio.createGain();room.gain.value=.55;
+        echo=audio.createDelay(1.5);echo.delayTime.value=.33;
+        const tail=audio.createGain(),damp=audio.createBiquadFilter();
+        tail.gain.value=.3;damp.type='lowpass';damp.frequency.value=2400;
+        room.connect(echo);echo.connect(damp);damp.connect(tail);tail.connect(echo);damp.connect(master);
       }
       music.connect(master);effects.connect(master);master.connect(limit);limit.connect(audio.destination);
     }
@@ -1340,13 +1346,10 @@ function mixScore(level){
 function mix(on,notes,pops){
   if(!master||!music||!effects)return;
   const t=audio.currentTime;
-  master.gain.setTargetAtTime(on?1:0,t,.014);
+  master.gain.setTargetAtTime(on?1.25:0,t,.014);
   music.gain.setTargetAtTime(notes/100,t,.018);
-  effects.gain.setTargetAtTime(pops/100,t,.014);
+  effects.gain.setTargetAtTime(pops/125,t,.014);
 }
-// Keep the familiar attack and glide, and resolve the swells into the island chord.
-const sounds={jump:[310,770,.135,.047],land:[190,80,.115,.054],gem:[1250,1660,.265,.037],fail:[260,95,.29,.036],spike:[640,70,.2,.06],win:[530,1200,.42,.052],flag:[580,880,.21,.039],
-  charm:[660,1320,.42,.05],save:[440,1180,.34,.05],crumble:[140,40,.46,.075],break:[560,330,.17,.028],crack:[900,420,.08,.04],caught:[300,60,.62,.05],push:[400,1200,.24,.026]};
 // A shared buffer of noise for hats, snaps and the wind.
 let hiss=null;
 function noiseBuffer(){
@@ -1356,25 +1359,43 @@ function noiseBuffer(){
   for(let i=0;i<n;i++){seed=(Math.imul(seed,1664525)+1013904223)|0;d[i]=((seed>>>0)/4294967296)*2-1}
   return hiss=b;
 }
-// A shaped oscillator of any waveform, optionally through a low-pass filter.
-function voice(bus,type,frequency,gain,life,delay=0,attack=.008,cutoff=0,end=frequency,q=.7){
-  const t=audio.currentTime+delay,osc=audio.createOscillator(),amp=audio.createGain();
-  osc.type=type;osc.frequency.setValueAtTime(frequency,t);
-  if(end!==frequency)osc.frequency.exponentialRampToValueAtTime(end,t+life*.76);
+// Every pitched sound in the game is one of these: an oscillator with an
+// attack, an optional hold, a decay, an optional low-pass, and a share sent
+// to the room. `at` is an absolute time on the audio clock, or 0 for now.
+function tone(o){
+  const now=audio.currentTime,t=Math.max(now,o.at||0)+(o.delay||0);
+  const osc=audio.createOscillator(),amp=audio.createGain();
+  const life=o.life,attack=o.attack??.008,hold=o.hold||0,gain=o.gain;
+  osc.type=o.type||'sine';
+  if(o.detune&&osc.detune)osc.detune.value=o.detune;
+  osc.frequency.setValueAtTime(o.f,t);
+  if(o.end&&o.end!==o.f)osc.frequency.exponentialRampToValueAtTime(o.end,t+life*(o.glide||.76));
   amp.gain.setValueAtTime(.00001,t);amp.gain.linearRampToValueAtTime(gain,t+attack);
+  if(hold)amp.gain.setValueAtTime(gain,t+attack+hold);
   amp.gain.exponentialRampToValueAtTime(.00001,t+life);
   let out=osc;
-  if(cutoff&&audio.createBiquadFilter){
-    const f=audio.createBiquadFilter();f.type='lowpass';f.frequency.setValueAtTime(cutoff,t);f.Q.value=q;
+  if(o.cutoff&&audio.createBiquadFilter){
+    const f=audio.createBiquadFilter();f.type='lowpass';f.frequency.setValueAtTime(o.cutoff,t);f.Q.value=o.q||.7;
+    if(o.sweep)f.frequency.exponentialRampToValueAtTime(o.sweep,t+life*.6);
     osc.connect(f);out=f;
   }
-  out.connect(amp).connect(bus);osc.start(t);osc.stop(t+life+.006);
+  out.connect(amp);
+  if(o.wet&&room){const w=audio.createGain();w.gain.value=o.wet;amp.connect(w);w.connect(room)}
+  amp.connect(o.bus);
+  osc.start(t);osc.stop(t+life+.006);
   osc.onended=()=>{osc.disconnect();amp.disconnect();if(out!==osc)out.disconnect()};
 }
-// A burst of filtered noise.
-function hush(bus,gain,life,delay=0,high=0,low=0){
+// The older shapes, kept for the island instrument.
+function voice(bus,type,frequency,gain,life,delay=0,attack=.008,cutoff=0,end=frequency,q=.7){
+  tone({bus,type,f:frequency,gain,life,delay,attack,cutoff,end,q});
+}
+function partial(bus,frequency,gain,life,delay=0,attack=.009,end=frequency){
+  tone({bus,type:'sine',f:frequency,gain,life,delay,attack,end});
+}
+// A burst of filtered noise. `at` is absolute, `delay` relative.
+function hush(bus,gain,life,delay=0,high=0,low=0,at=0){
   if(!audio.createBuffer||!audio.createBufferSource)return;
-  const t=audio.currentTime+delay,noise=audio.createBufferSource(),amp=audio.createGain();
+  const t=Math.max(audio.currentTime,at)+delay,noise=audio.createBufferSource(),amp=audio.createGain();
   noise.buffer=noiseBuffer();noise.loop=true;
   let node=noise;
   for(const [kind,value] of [['highpass',high],['lowpass',low]]){
@@ -1386,85 +1407,124 @@ function hush(bus,gain,life,delay=0,high=0,low=0){
   node.connect(amp).connect(bus);noise.start(t);noise.stop(t+life+.01);
   noise.onended=()=>{noise.disconnect();amp.disconnect()};
 }
-// The wind of the dusk: a steady hush that grows as it closes in.
+// The wind of the dusk: a low hush under the music that grows as it closes in.
 let gust=null;
 function wind(level){
   if(!effects||!audio||audio.state==='closed'||!audio.createBufferSource||!audio.createBiquadFilter)return;
   if(!gust){
     if(!level)return;
     const noise=audio.createBufferSource(),amp=audio.createGain(),f=audio.createBiquadFilter();
-    noise.buffer=noiseBuffer();noise.loop=true;f.type='lowpass';f.frequency.value=380;f.Q.value=.6;
+    noise.buffer=noiseBuffer();noise.loop=true;f.type='lowpass';f.frequency.value=260;f.Q.value=.6;
     amp.gain.value=0;noise.connect(f).connect(amp).connect(effects);noise.start();
     gust={amp,f};
   }
   const t=audio.currentTime;
-  gust.amp.gain.setTargetAtTime(level*.17,t,.12);
-  gust.f.frequency.setTargetAtTime(300+1100*level,t,.2);
+  gust.amp.gain.setTargetAtTime(level*.075,t,.12);
+  gust.f.frequency.setTargetAtTime(220+620*level,t,.2);
 }
-function partial(bus,frequency,gain,life,delay=0,attack=.009,end=frequency){
-  const t=audio.currentTime+delay,osc=audio.createOscillator(),amp=audio.createGain();
-  osc.type='sine';osc.frequency.setValueAtTime(frequency,t);
-  if(end!==frequency)osc.frequency.exponentialRampToValueAtTime(end,t+life*.76);
-  amp.gain.setValueAtTime(.00001,t);amp.gain.linearRampToValueAtTime(gain,t+attack);
-  amp.gain.exponentialRampToValueAtTime(.00001,t+life);
-  osc.connect(amp).connect(bus);osc.start(t);osc.stop(t+life+.006);
-  osc.onended=()=>{osc.disconnect();amp.disconnect()};
-}
-function fx(id,index=0,chain=0){
-  if(!effects||audio.state==='closed')return;
-  const notes=trackTones()||colors[index%colors.length];
-  const [start,end,length,volume]=sounds[id];
-  let a=start,b=end;
-  if(id==='jump'){
-    a=hz(notes[2]); b=hz(notes[3]+12);
-  }else if(id==='land'){
-    a=hz(notes[1]); b=hz(notes[0]-12);
-  }else if(id==='gem'||id==='win'||id==='flag'){
-    const up=id==='gem'?24:12;
-    a=hz(notes[2]+up);b=hz(notes[4]+up);
-  }else if(id==='fail'){
-    a=hz(notes[2]);b=hz(notes[0]);
-  }else if(id==='spike'){
-    a=hz(notes[4]+12);b=hz(notes[0]-12);
-    partial(effects,hz(notes[4]+19),.03,.07,0,.003,hz(notes[3]));
-  }else if(id==='charm'){
-    // A rising arpeggio through the chord, ending high.
-    for(let j=0;j<5;j++)partial(effects,hz(notes[j]+12),.03,.32,j*.055,.005);
-    a=hz(notes[0]+24);b=hz(notes[4]+24);
-  }else if(id==='save'){
-    a=hz(notes[1]);b=hz(notes[4]+12);
-    partial(effects,hz(notes[3]+12),.025,.3,.09,.01);
-  }else if(id==='crumble'){
-    // A low rumble with a scatter of cracks.
-    a=hz(notes[0]-24);b=hz(notes[0]-36);
-    for(let j=0;j<7;j++)partial(effects,220+(j*127)%500,.022,.05,j*.018,.002,120+(j*61)%200);
-  }else if(id==='break'){
-    a=hz(notes[2]);b=hz(notes[1]-5);
-    partial(effects,hz(notes[0]),.02,.2,.07,.01,hz(notes[0]-7));
-  }else if(id==='crack'){
-    a=hz(notes[4]+24);b=hz(notes[2]);
-  }else if(id==='push'){
-    // The dusk pushed back: a quick rising sweep of air and light.
-    a=hz(notes[2]+12);b=hz(notes[4]+24);
-    hush(effects,.028,.22,0,1200);
-  }else if(id==='caught'){
-    // The night swallows the rabbit: a falling tone inside a gust.
-    a=hz(notes[1]);b=hz(notes[0]-24);
-    hush(effects,.05,.58,0,0,760);
-    partial(effects,hz(notes[0]),.03,.5,.08,.01,hz(notes[0]-12));
-  }
-  partial(effects,a,volume,length,0,.008,b);
-  if(chain>0&&['land','gem','win','flag'].includes(id))
-    partial(effects,hz(notes[2]+12),.023,.17,.014,.004);
-}
-// The islands themselves are a playable instrument. Each gesture sounds once,
-// the gap to the next chord comes entirely from the player's timing.
+// The islands' chords. Root, fifth, and three colour tones above, as notes.
 const colors=[
   [48,55,62,64,69],[45,52,60,64,67],[41,48,57,60,64],[43,50,57,62,67],
   [40,47,55,62,67],[45,52,59,64,72],[41,48,57,60,67],[43,50,55,60,62]
 ];
 const hz=note=>440*2**((note-69)/12);
 function chordOf(index){return colors[index%colors.length]}
+// A plucked string in the soundtrack's own voice: triangle through a low-pass.
+function pluck(bus,note,gain,at=0,life=.34,wet=.35){
+  const f=hz(note);
+  tone({bus,type:'triangle',f,gain,life,at,attack:.005,cutoff:f*2.6,q:.8,wet});
+  tone({bus,type:'sine',f:f*2.001,gain:gain*.18,life:life*.45,at,attack:.003});
+}
+// A high glint, two octaves up, for perfect things.
+function glint(bus,note,gain,at=0,life=.5){
+  tone({bus,type:'sine',f:hz(note),gain,life,at,attack:.004,wet:.5});
+}
+// Sound effects. The noises and thumps are immediate, so a landing is felt at
+// once. Anything with a pitch waits for `at`: the next sixteenth of the music.
+function fx(id,index=0,chain=0,cue=null){
+  if(!effects||audio.state==='closed')return;
+  const notes=trackTones()||colors[index%colors.length];
+  const E=effects,at=cue?.at||0,sub=cue?.sub||.11;
+  switch(id){
+    case 'jump':
+      // Air leaving the ground.
+      hush(E,.022,.07,0,1600);
+      break;
+    case 'land':case 'gem':case 'win':case 'flag':
+      // The thump of feet on rock, and a tick of dust.
+      tone({bus:E,type:'sine',f:96,end:46,gain:.075,life:.1,attack:.002,glide:.5});
+      hush(E,.02,.02,0,0,1400);
+      if(id!=='land'){
+        // A star, a level, a record: a glint on the beat and some sparkle.
+        hush(E,.012,.09,0,5000,0,at);
+        glint(E,notes[4]+24,.02,at,.6);
+        if(id!=='gem')glint(E,notes[2]+36,.012,at,.7);
+      }
+      break;
+    case 'push':
+      // The dusk pushed back: a quick rising breath of air.
+      hush(E,.024,.22,0,900);
+      break;
+    case 'crack':
+      hush(E,.03,.03,0,0,2200);
+      tone({bus:E,type:'triangle',f:hz(notes[4]+24),gain:.014,life:.12,attack:.002,cutoff:4000});
+      break;
+    case 'break':
+      // A streak lost: two notes stepping down.
+      pluck(E,notes[2]+12,.026,at,.22,.3);
+      pluck(E,notes[1],.022,at+sub,.3,.3);
+      break;
+    case 'fail':
+      // A fall: the root sinks away under a low hush.
+      tone({bus:E,type:'sine',f:hz(notes[2]),end:hz(notes[0]-12),gain:.05,life:.46,attack:.006,glide:.9});
+      hush(E,.03,.3,0,0,520);
+      break;
+    case 'spike':
+      hush(E,.04,.08,0,1800,6000);
+      tone({bus:E,type:'triangle',f:hz(notes[4]+12),end:hz(notes[0]-12),gain:.04,life:.22,attack:.002,cutoff:3000,glide:.7});
+      break;
+    case 'crumble':
+      // Rock giving way: a rumble and a sinking tone.
+      hush(E,.055,.5,0,0,240);
+      tone({bus:E,type:'sine',f:62,end:34,gain:.05,life:.42,attack:.01,glide:.8});
+      for(let j=0;j<5;j++)hush(E,.018,.025,.03+j*.07,0,1800);
+      break;
+    case 'caught':
+      // The night swallows the rabbit: a gust and a tone two octaves down.
+      hush(E,.05,.6,0,0,700);
+      tone({bus:E,type:'sine',f:hz(notes[0]),end:hz(notes[0]-24),gain:.045,life:.62,attack:.01,glide:.85});
+      tone({bus:E,type:'sine',f:52,gain:.06,life:.3,attack:.003,delay:.12});
+      break;
+    case 'charm':
+      // A charm earned: the chord climbs on sixteenths and glints at the top.
+      for(let j=0;j<5;j++)pluck(E,notes[j]+12,.024,at+j*sub,.5,.45);
+      glint(E,notes[4]+24,.016,at+4*sub,.9);
+      break;
+    case 'save':
+      hush(E,.02,.3,0,2500);
+      pluck(E,notes[1]+12,.026,at,.4,.4);
+      glint(E,notes[3]+24,.016,at+sub,.8);
+      break;
+  }
+}
+// Each chord's chime colours: a chain climbs the chord's upper tones.
+function chainTone(tones,chain){return tones[Math.min(4,1+chain)]+12}
+// A landing or a jump while the soundtrack plays: one plucked note of the
+// bar's chord, on the beat. Perfect chains climb, and milestones arpeggiate.
+function resonateLean(tones,chain,action,at,sub){
+  if(action==='jump'){pluck(music,tones[2]+12,.03,at,.24,.3);return}
+  if(action==='demo'){for(let j=0;j<5;j++)pluck(music,tones[j]+12,.03,at+j*sub,.5,.4);return}
+  const n=chain>0?chainTone(tones,chain):tones[0]+12;
+  pluck(music,n,chain>0?.046:.04,at,chain>0?.42:.34,.4);
+  if(chain>0)glint(music,n+12,.012,at,.4);
+  const milestone=chain===3||(chain>3&&chain%5===0)||action==='win';
+  if(milestone){
+    for(let j=0;j<3;j++)pluck(music,tones[2+j]+24,.026,at+(j+1)*sub,.5,.45);
+    glint(music,tones[4]+36,.014,at+3*sub,.9);
+  }
+}
+// Without the soundtrack the islands themselves are the instrument, as in
+// Starlight: a cushioned chord under each landing, ringing longer for accuracy.
 function chime(note,v,at=0,length=1.42){
   const f=hz(note);
   partial(music,f,v,length,at,.006);
@@ -1472,16 +1532,12 @@ function chime(note,v,at=0,length=1.42){
   partial(music,f*3.01,v*.089,length*.28,at,.007);
   partial(music,f*.999,v*.24,length,at+.156,.018);
 }
-function resonate(index,chain,action){
-  if(!music||audio.state==='closed')return;
-  const song=trackTones();
-  const tones=song||colors[index%colors.length];
+function resonateFull(tones,chain,action,song){
   if(action==='jump'){
     chime(tones[2]+12,song ? .024:.035,.018,.95);
     chime(tones[3]+12,song ? .016:.022,.122,1.06);
     return;
   }
-  // A cushioned bass note under each landing and ringing overtones for accuracy.
   const mix=song ? .44:1;
   partial(music,hz(tones[0]),.103*mix,song?1.45:2.7,0,.028);
   for(let j=1;j<=4;j++){
@@ -1496,25 +1552,35 @@ function resonate(index,chain,action){
     if(chain===3||action==='win')chime(tones[2]+24,.022,.47,2.4);
   }
 }
+// `cue` is {at,sub} from the soundtrack's grid, or null when it is not playing.
+function resonate(index,chain,action,cue=null){
+  if(!music||audio.state==='closed')return;
+  const song=trackTones();
+  const tones=song||colors[index%colors.length];
+  if(cue)resonateLean(tones,chain,action,cue.at,cue.sub);
+  else resonateFull(tones,chain,action,song);
+}
 
-return {font,$,label,icon,medal,word,hud,songSource,unlock,backing,setEcho,mixScore,mix,voice,hush,wind,partial,fx,hz,chordOf,resonate};
+return {font,$,label,icon,medal,word,hud,songSource,unlock,backing,setEcho,mixScore,mix,tone,voice,partial,hush,wind,hz,chordOf,pluck,fx,resonate};
 })();
 const bundle_score=(()=>{
-const {backing,chordOf,partial,voice,hush,hz,setEcho} = bundle_ui;
+const {backing,chordOf,tone,pluck,hush,hz,setEcho} = bundle_ui;
 
 // The soundtrack: a steady clock. Eight steps (eighth notes) to a bar, one
-// chord per bar through an eight-bar progression, and a tempo that rises with
-// each land. Nothing the player does moves the beat. The jump and landing
-// chimes ring over it, in the bar's chord, so they always agree with it.
+// chord per bar through an eight-bar progression, and a tempo that rises a
+// little with each land. Nothing the player does moves the beat; the jump
+// and landing notes are placed on its sixteenths through gridAt().
+// Each instrument has its own register: bass 65-130 Hz, pad 200-330, plucks
+// 260-880, lead 520-1760, glints above, hats at the top and quiet.
 const AHEAD=.14;
-const tempoOf=land=>Math.min(160,112+6*land);
-let step=60/112/2,next=0,count=0,land=0,chain=0,near=0,resting=false,awake=false;
-// Chord-tone figures for the plucks. 5 and up are an octave higher.
+const tempoOf=land=>Math.min(144,108+5*land);
+let step=60/108/2,next=0,count=0,land=0,chain=0,near=0,resting=false,awake=false;
+// Chord-tone figures for the plucks. 5 and up are an octave higher, -1 rests.
 const figures=[
-  [1,3,2,4,3,2,4,-1],
-  [2,-1,3,4,1,3,-1,2],
-  [4,3,2,-1,3,2,1,3],
-  [1,2,4,3,6,4,-1,3]
+  [0,-1,2,4,1,-1,3,2],
+  [0,2,4,2,1,3,4,2],
+  [0,-1,2,3,-1,4,3,2],
+  [2,4,7,4,3,-1,2,0]
 ];
 const sparks=[[7,-1,-1,8,-1,-1,6,-1],[-1,9,-1,-1,7,-1,8,-1],[8,-1,7,-1,-1,9,-1,-1],[-1,-1,9,-1,8,-1,-1,7]];
 // Tunes on the major pentatonic, two bars each. -1 rests.
@@ -1528,95 +1594,106 @@ const tunes=[
   [9,-1,7,5,-1,4,5,7, -1,5,4,2,-1,4,-1,-1]
 ];
 // Bass: 0 is the root, 1 the fifth, 2 the root an octave up.
-const basses=[[0,-1,-1,0,-1,-1,1,-1],[0,-1,0,-1,1,-1,2,-1],[0,-1,-1,1,-1,0,-1,1],[0,-1,2,-1,0,-1,1,-1]];
-// Drums, one entry per step: k kick, s snap, h hat, o open hat.
+const basses=[[0,-1,-1,-1,1,-1,-1,-1],[0,-1,0,-1,1,-1,2,-1],[0,-1,-1,1,-1,0,-1,1],[0,-1,2,-1,0,-1,1,-1]];
+// Drums, one entry per step: k kick, s snare, h hat, o open hat.
 const drums=[
-  ['kh','','h','','kh','','h',''],
+  ['k','','','','k','','',''],
   ['kh','h','sh','h','kh','h','sh','h'],
   ['kh','h','sh','h','kh','kh','sh','h'],
   ['kh','h','sh','o','kh','h','sh','h'],
-  ['k','','s','','k','','s','h'],
+  ['k','h','s','kh','k','h','s','h'],
   ['kh','h','sh','h','kh','h','sh','hh'],
   ['kh','kh','sh','h','kh','h','sh','kh'],
   ['kh','h','sh','h','k','kh','sh','h']
 ];
 // One movement per land. Later lands cycle through them with a different tune.
 const movements=[
-  {pluck:1,bed:1,tune:-1,bass:0,drum:0},
-  {pluck:1,bed:1,tune:0,bass:0,drum:1},
-  {pluck:1,bed:0,tune:1,bass:1,drum:2},
-  {pluck:1,bed:1,tune:-1,bass:2,drum:3},
-  {pluck:0,bed:1,tune:2,bass:3,drum:4},
-  {pluck:1,bed:0,tune:3,bass:1,drum:5},
-  {pluck:1,bed:1,tune:4,bass:3,drum:6},
-  {pluck:1,bed:0,tune:5,bass:0,drum:7}
+  {pluck:0,pad:1,tune:-1,bass:0,drum:0},
+  {pluck:1,pad:1,tune:-1,bass:1,drum:1},
+  {pluck:1,pad:1,tune:0,bass:1,drum:2},
+  {pluck:2,pad:1,tune:1,bass:2,drum:3},
+  {pluck:3,pad:0,tune:2,bass:3,drum:4},
+  {pluck:1,pad:1,tune:3,bass:1,drum:5},
+  {pluck:2,pad:1,tune:4,bass:3,drum:6},
+  {pluck:3,pad:0,tune:5,bass:2,drum:7}
 ];
 function movementAt(z){
   const m=movements[z%movements.length];
   if(z<movements.length||m.tune<0)return m;
   return {...m,tune:(m.tune+Math.floor(z/movements.length))%tunes.length};
 }
-// The chord the bar is in. The chimes use it while the soundtrack plays.
+// The chord the bar is in.
 function chordNow(){return Math.floor(count/8)}
-function pluck(tones,n,t,v,life=.62){
+// The next point of the grid, `div` to an eighth (2 = sixteenths), at least
+// `lead` seconds ahead: {at, sub, bar, k}. Null when the soundtrack is quiet.
+function gridAt(div=2,lead=.012){
+  const b=backing();
+  if(!b||!awake)return null;
+  const now=b.ctx.currentTime,sub=step/div;
+  const m=Math.ceil((now+lead-next)/sub);
+  const idx=count+m/div,bar=Math.floor(idx/8);
+  return {at:next+m*sub,sub,bar,k:idx-bar*8};
+}
+function bassNote(tones,n,t,v){
   if(n<0)return;
-  const {ctx,bus}=backing(),f=hz(tones[n%5]+12*(1+Math.floor(n/5))),at=Math.max(0,t-ctx.currentTime);
-  voice(bus,'triangle',f,v,life,at,.006,f*3.4);
-  partial(bus,f*2.002,v*.14,life*.4,at,.004);
+  const {bus}=backing(),note=n===1?tones[1]-12:tones[0]-12+(n===2?12:0),f=hz(note);
+  tone({bus,type:'sine',f,gain:v,life:.3,at:t,attack:.004});
+  tone({bus,type:'triangle',f,gain:v*.35,life:.26,at:t,attack:.004,cutoff:Math.max(240,f*3)});
 }
 function lead(n,t,v){
   if(n<0)return;
-  const {ctx,bus}=backing(),f=hz(scale[n]),at=Math.max(0,t-ctx.currentTime),life=step*1.7;
-  voice(bus,'square',f,v,life,at,.012,f*2.6,f,1.1);
-  voice(bus,'triangle',f*1.004,v*.6,life,at,.02);
+  const {bus}=backing(),f=hz(scale[n]+12);
+  tone({bus,type:'triangle',f,gain:v,life:step*1.7,at:t,attack:.015,cutoff:f*2.5,wet:.4});
+  tone({bus,type:'sine',f:f*.5,gain:v*.45,life:step*1.6,at:t,attack:.02});
 }
-function bass(tones,n,t,v){
-  if(n<0)return;
-  const {ctx,bus}=backing(),note=n===1?tones[1]:tones[0]+(n===2?12:0),f=hz(note),at=Math.max(0,t-ctx.currentTime);
-  voice(bus,'sawtooth',f,v,.34,at,.006,Math.max(360,f*2.5),f*.995);
-  partial(bus,f,v*.7,.3,at,.004);
-}
-function bed(tones,t){
-  const {ctx,bus}=backing(),at=Math.max(0,t-ctx.currentTime);
-  partial(bus,hz(tones[0]),.03,3.1,at,.7);
-  partial(bus,hz(tones[1]),.017,3.1,at+.05,.9);
-  partial(bus,hz(tones[3]),.012,3.3,at+.1,1.1);
+// A soft bed for the bar: three chord tones, each a detuned pair of triangles.
+function pad(tones,t,bar,v){
+  const {bus}=backing();
+  for(const n of [tones[1],tones[0]+12,tones[3]]){
+    const f=hz(n);
+    for(const d of [5,-5])tone({bus,type:'triangle',f,gain:v,life:bar*1.02,hold:bar*.5,attack:bar*.3,at:t,cutoff:900,detune:d});
+  }
 }
 function kick(t,v){
-  const {ctx,bus}=backing(),at=Math.max(0,t-ctx.currentTime);
-  voice(bus,'sine',150,v,.19,at,.002,0,44);
-  hush(bus,v*.4,.016,at,1800);
+  const {bus}=backing();
+  tone({bus,type:'sine',f:135,end:42,gain:v,life:.2,at:t,attack:.002,glide:.45});
+  hush(bus,v*.22,.012,0,0,2500,t);
 }
-function hat(t,v,open){
-  const {ctx,bus}=backing();
-  hush(bus,v,open?.13:.035,Math.max(0,t-ctx.currentTime),6500);
+function hat(t,v,open){hush(backing().bus,v,open?.08:.02,0,7500,0,t)}
+function snare(t,v){
+  const {bus}=backing();
+  hush(bus,v,.1,0,900,6000,t);
+  tone({bus,type:'triangle',f:195,end:150,gain:v*1.2,life:.07,at:t,attack:.002,glide:.6});
 }
-function snap(t,v){
-  const {ctx,bus}=backing(),at=Math.max(0,t-ctx.currentTime);
-  hush(bus,v,.09,at,1500,7000);
-  voice(bus,'triangle',200,v*.9,.07,at,.002,0,150);
+function spark(tones,n,t,v){
+  if(n<0)return;
+  tone({bus:backing().bus,type:'sine',f:hz(tones[n%5]+12*(1+Math.floor(n/5))),gain:v,life:.3,at:t,attack:.003,wet:.5});
 }
 function sound(t){
+  const {bus}=backing();
   const bar=Math.floor(count/8),k=count%8,tones=chordOf(bar),m=movementAt(land);
-  const figure=figures[(land+bar)%figures.length];
-  const accent=k===0?1.25:k%2?.8:1;
-  if(k===0&&m.bed)bed(tones,t);
+  const figure=figures[m.pluck];
+  const accent=k===0?1.2:k%2?.8:1;
+  // As the dusk closes in the melody thins out and the drums take over.
+  const calm=1-.6*Math.max(0,(near-.4)/.6);
+  if(k===0&&m.pad)pad(tones,t,step*8,.011*calm);
   if(resting){
-    if(k%2===0)pluck(tones,figure[k],t,.014,1.2);
+    if(k%2===0&&figure[k]>=0)pluck(bus,tones[figure[k]%5]+12*(1+Math.floor(figure[k]/5)),.016,t,.9,.5);
     return;
   }
-  if(m.pluck)pluck(tones,figure[k],t,.024*accent);
-  if(m.bass>=0)bass(tones,basses[m.bass][k],t,.05);
-  if(m.tune>=0)lead(tunes[m.tune][count%16],t,.017);
+  if(figure[k]>=0)pluck(bus,tones[figure[k]%5]+12*(1+Math.floor(figure[k]/5)),.03*accent,t,.34,.35);
+  bassNote(tones,basses[m.bass][k],t,.13);
+  if(m.tune>=0)lead(tunes[m.tune][count%16],t,.016*calm);
   // The drums keep the grid. The dusk closing in adds a heartbeat on every beat,
   // then on every step, whatever the land.
   const beat=drums[m.drum][k];
   const pound=near>.75?k%2===0:near>.45?k%4===0:false;
-  if(beat.includes('k')||pound)kick(t,(k===0?.1:.08)*(1+.5*near));
-  if(beat.includes('h')||beat.includes('o'))hat(t,near>.45?.026:.019,beat.includes('o'));
-  if(beat.includes('s'))snap(t,.032);
+  if(beat.includes('k')||pound)kick(t,(k===0?.15:.12)*(1+.4*near));
+  if(near>.7&&k%2===1)tone({bus,type:'sine',f:hz(tones[0]-12),gain:.05*near,life:.11,at:t,attack:.004});
+  if(beat.includes('h')||beat.includes('o'))hat(t,beat.includes('o')?.012:.01,beat.includes('o'));
+  if(beat.includes('s'))snare(t,.03);
   // A chain of center landings adds an answering voice.
-  if(chain>0)pluck(tones,sparks[bar%sparks.length][k],t,chain>=3?.015:.010,1.1);
+  if(chain>0)spark(tones,sparks[bar%sparks.length][k],t,chain>=3?.013:.009);
 }
 // Called every frame. Schedules a little ahead on the audio clock, and only
 // changes tempo on a bar line.
@@ -1641,7 +1718,7 @@ function settle(){resting=true;chain=0}
 function menace(level){near=level}
 function overture(){land=0;chain=0;count=0;resting=false;near=0;awake=false}
 
-return {tempoOf,chordNow,groove,takeoff,touchdown,settle,menace,overture};
+return {tempoOf,chordNow,gridAt,groove,takeoff,touchdown,settle,menace,overture};
 })();
 const bundle_courses=(()=>{
 const {clamp,random} = bundle_paint;
@@ -2550,7 +2627,7 @@ const {clamp,box,glow,line,oval,sparkle} = bundle_paint;
 const {scenery} = bundle_vista;
 const {makeIsland,star,flag,bunny,zoneOf} = bundle_sprites;
 const {$,hud,icon,label,medal,word,unlock,fx,mix,mixScore,resonate,songSource,wind} = bundle_ui;
-const {groove,takeoff,touchdown,settle,overture,menace,chordNow} = bundle_score;
+const {groove,takeoff,touchdown,settle,overture,menace,gridAt} = bundle_score;
 const {loadTrack,syncTrack,clearTrack} = bundle_track;
 const {course,extend,today,points,scarves,starTotal,perfectRadius} = bundle_courses;
 const {badge,aurora,skyFlare,guideLight,aimMark,ripple} = bundle_glow;
@@ -2594,9 +2671,11 @@ let dirty=true,ghost=null,skyStamp=null;
 const invalidate=()=>{dirty=true};
 let recordMark,beatMark,oldBG=null,changedSky=0,readySince=0,songName='',songStatus='',songBusy=false,scoreOn=false;
 // Chimes follow the soundtrack's bar while it plays, and the island otherwise.
-const chordIndex=()=>scoreOn?chordNow():s.visited;
-const play=id=>{if(progress.sound&&progress.pops)fx(id,chordIndex(),s.chain)};
-const music=action=>{if(progress.sound&&progress.notes)resonate(chordIndex(),s.chain,action)};
+// While the soundtrack plays, every pitched sound waits for its next sixteenth
+// and takes the chord of that bar. Otherwise the islands set the chord.
+const cue=()=>scoreOn?gridAt():null;
+const play=id=>{if(progress.sound&&progress.pops){const c=cue();fx(id,c?c.bar:s.visited,s.chain,c)}};
+const music=action=>{if(progress.sound&&progress.notes){const c=cue();resonate(c?c.bar:s.visited,s.chain,action,c)}};
 function syncMix(){
   const enabled=progress.sound&&!document.hidden&&(!panel||panel==='audio'||panel===results);
   mix(enabled,progress.notes,progress.pops);
