@@ -231,7 +231,7 @@ input[type=range]{width:100%;height:28px;cursor:pointer;accent-color:#ffbf79;mar
 (()=>{
 const bundle_physics=(()=>{
 // World units are art pixels. Time is in seconds.
-const GRAVITY=1000;
+const GRAVITY=1250;
 // Launch speeds scale with gravity, so every distance matches the original 640 tuning.
 const K=Math.sqrt(GRAVITY/640);
 // Level marks: L and R put thorns on the near or far edge, B on both. C cracks the rock.
@@ -282,7 +282,7 @@ function launch(q){
   return {vx:K*(74 + q*103),vy:-Math.sqrt(2*GRAVITY*height)};
 }
 // Seconds from empty to full power. Quicker as the course gets harder.
-function rise(level){return .94-level*.022}
+function rise(level){return .82-level*.02}
 function power(time,level){
   const beat=(time/rise(level))%2;
   return Math.min(beat,2-beat);
@@ -290,6 +290,13 @@ function power(time,level){
 // Cracked rock gives way this long after the first landing on it:
 // one full charge, plus half a second to react.
 function hold(level){return rise(level)+.5}
+// The dusk: a wall of night that follows the rabbit in Endless. It moves at
+// this many pixels a second, quicker the farther the run goes, and it is never
+// allowed to drop more than the leash behind, so a rest always costs something.
+function pace(visited){
+  const grown=1-Math.exp(-visited/60),close=1-Math.exp(-visited/55);
+  return {speed:32+60*grown,leash:290-175*close};
+}
 // Thorns are crystal strips outside the clean width. Landing on one ends the run.
 function thorned(p,diff){
   if(!p.thorn)return 0;
@@ -327,7 +334,7 @@ function impact(level,from,t,q,ps=levels[level].platforms) {
   return first;
 }
 
-return {GRAVITY,levels,position,launch,rise,power,hold,thorned,sample,hit,impact};
+return {GRAVITY,levels,position,launch,rise,power,hold,pace,thorned,sample,hit,impact};
 })();
 const bundle_paint=(()=>{
 // Tiny pixel-art primitives. All scenery gets rasterized at world resolution.
@@ -377,13 +384,13 @@ function stamp(c,rows,x,y,pal,size=1){
 return {sheet,clamp,random,box,line,oval,glow,sparkle,stamp};
 })();
 const bundle_run=(()=>{
-const {levels,position,impact,power,launch,sample,thorned,hold,GRAVITY} = bundle_physics;
+const {levels,position,impact,power,launch,sample,thorned,hold,pace,GRAVITY} = bundle_physics;
 const {clamp} = bundle_paint;
 
 function newRun(level,checkpoint=0){
   return {level,ps:levels[level].platforms,i:checkpoint,save:checkpoint,t:0,charge:null,mode:'ground',
     flight:null,land:null,glide:null,attempts:0,falls:0,visited:0,
-    cracked:null,gone:{},crumbled:false,spiked:0,charm:false,saves:0};
+    cracked:null,gone:{},crumbled:false,spiked:0,charm:false,saves:0,dusk:null,caught:false};
 }
 function charge(s){
   if(s.mode!=='ground'||s.charge!==null)return false;
@@ -405,14 +412,16 @@ function release(s){
 }
 function resetPoint(s){
   s.mode='ground';s.flight=s.land=s.charge=s.glide=null;s.i=s.save;
-  s.cracked=null;s.gone={};s.crumbled=false;s.spiked=0;
+  s.cracked=null;s.gone={};s.crumbled=false;s.spiked=0;s.caught=false;
 }
 const abs=(s,i)=>i+(s.base||0);
 // A fall, a thorn or crumbling rock ends the run, unless a charm is held.
 // The charm carries the rabbit onto the island it was trying for, and is spent.
 function fail(s,pos,to,emit){
   if(s.charm&&s.ps[to]){
-    s.charm=false;s.saves++;s.flight=null;s.charge=null;s.spiked=0;s.crumbled=false;
+    s.charm=false;s.saves++;s.flight=null;s.charge=null;s.spiked=0;s.crumbled=false;s.caught=false;
+    // The dusk falls back after a rescue, so the saved rabbit gets a breath.
+    if(s.dusk)s.dusk.x=Math.min(s.dusk.x,pos.x-120);
     s.glide={x:pos.x,y:pos.y,to,t:s.t,dur:.55};
     s.mode='glide';
     emit('rescue',pos);
@@ -437,8 +446,22 @@ function arrive(s,index,pos,emit,rescued=false){
   if(p.end)s.mode='finish';
   emit(p.end?'win':p.flag?'flag':p.star>=0&&centered?'gem':'land',pos);
 }
+// The dusk creeps right every frame. Standing still lets it close in; a jump
+// opens the gap again, up to the leash.
+function creep(s,dt,emit){
+  const d=s.dusk;
+  if(!d||!['ground','flight'].includes(s.mode))return false;
+  const {speed,leash}=pace(s.visited),pos=player(s);
+  d.speed=speed;
+  d.x=Math.max(d.x+speed*dt,pos.x-leash);
+  if(s.mode!=='ground'||pos.x-5>d.x)return false;
+  s.caught=true;s.charge=null;
+  fail(s,{x:pos.x,y:pos.y},s.i+1,emit);
+  return true;
+}
 function advance(s,dt,emit){
   s.t+=dt;
+  if(creep(s,dt,emit))return;
   // Cracked rock gives way a fixed time after the first landing on it.
   if(s.cracked&&s.t-s.cracked.since>=hold(s.level)){
     const idx=s.cracked.at-(s.base||0);
@@ -507,6 +530,19 @@ return {newRun,charge,energy,release,resetPoint,advance,player};
 const bundle_sprites=(()=>{
 const {box,glow,line,oval,random,sheet,sparkle,stamp} = bundle_paint;
 const dark='#170f30',trunk='#25153e';
+// Lands. Every ten islands in Endless the shore changes, and the islands with it:
+// the turf and blooms take new colours, and some lands add their own details.
+const zones=[
+  {name:'Cherry Shore',sky:0,drift:'petals',stem:'#a33474',turf:['#44204d','#812c65','#d84380','#fa7299','#ffb49f','#ffdda6','#fc7aa7','#ad3877'],blooms:['#ff79b3','#ffbc9d','#e198ee','#ffa576']},
+  {name:'Amber Grove',sky:3,drift:'leaves',stem:'#9a4a1c',turf:['#4a2414','#8a3a1a','#d9742a','#f7a53a','#ffd27a','#fff0b0','#ff9b4a','#b4501f'],blooms:['#ffd34f','#ff8c42','#ffe8a0','#f55d3e']},
+  {name:'Frostfall',sky:6,drift:'snow',stem:'#5b7fb4',detail:'snow',turf:['#2a3c6a','#4a6fa8','#8fc3e8','#c9ecff','#f0fbff','#ffffff','#b8e4ff','#6d93c9'],blooms:['#dff6ff','#9fd6ff','#ffffff','#c3b8ff']},
+  {name:'Glowmoss',sky:9,drift:'fireflies',stem:'#1f8f6f',detail:'glow',turf:['#0f3a3a','#17625a','#2aa389','#5fe6b7','#b5ffe4','#e6fff6','#3cd3a3','#1d8a74'],blooms:['#9dffb8','#5ff2d6','#f3ffb0','#7fe0ff']},
+  {name:'Ember Coast',sky:11,drift:'embers',stem:'#8a2e1c',detail:'ember',turf:['#3a0f12','#7a1d1a','#c93a22','#ff6a2a','#ffa14a','#ffd38a','#ff7d3a','#a3261c'],blooms:['#ffb347','#ff5e3a','#ffe29a','#ff8a65']},
+  {name:'Starfield',sky:8,drift:'stardust',stem:'#5b4fb0',turf:['#1a1540','#2f2a7a','#5a55c2','#8e8cff','#c9c8ff','#f2f1ff','#a8a2ff','#4a3f9c'],blooms:['#ffffff','#ffe9a8','#bdb7ff','#9fe8ff']},
+  {name:'Rose Dusk',sky:2,drift:'petals',stem:'#9b2f66',turf:['#3d1230','#7a2458','#c43e86','#ff6fae','#ffa9cf','#ffd9ea','#ff85bc','#a32f6e'],blooms:['#ffb0d8','#ffd4a3','#f0a0ff','#ff8fa3']},
+  {name:'Midnight',sky:7,drift:'stardust',stem:'#3b3290',detail:'glow',turf:['#0c0a24','#1c1850','#36308c','#5a52c9','#8f88e8','#c4c0ff','#6c63d9','#2a2370'],blooms:['#c0b8ff','#8ff0ff','#ffffff','#e4a8ff']}
+];
+const zoneOf=i=>zones[Math.floor(Math.max(0,i)/10)%zones.length];
 function flower(c,x,y,col,r){
   const h=2+Math.floor(r()*5);
   box(c,x,y-h,1,h,'#54347b');
@@ -578,7 +614,7 @@ function portal(c,x,y){
   box(c,x-26,y-40,7,2,black);box(c,x+20,y-40,7,2,black);
   box(c,x-3,y-36,7,9,black);box(c,x-2,y-35,5,7,'#ffc065');box(c,x-1,y-34,3,5,scarlet);
 }
-function makeIsland(p,seed,viewW){
+function makeIsland(p,seed,viewW,look=zones[0]){
   const r=random(499+seed*4351);
   const half=Math.round(p.w*.5),tl=p.thorn?.[0]||0,tr=p.thorn?.[1]||0;
   const L=p.start?Math.max(half,Math.ceil(viewW*.38)):half+tl, R=half+tr, gl=p.start?L:half;
@@ -649,21 +685,44 @@ function makeIsland(p,seed,viewW){
     }
     for(let j=0;j<w*.3;j++){const x=-L+r()*w,y=2+r()*depth*.6;box(c,x,y,1,1,r()<.5?'#c9bfd8':'#1a1030')}
   }
+  // Each land leaves its own marks on the rock.
+  if(look.detail==='glow'){
+    for(let k=0;k<2+Math.floor(r()*3);k++){
+      const x=Math.floor(-L+4+r()*(w-8)),y=6+Math.floor(r()*Math.max(4,bottoms[x+L]-12));
+      glow(c,x+1,y+1,7,look.turf[3]+'70');
+      box(c,x,y,3,2,look.blooms[0]);box(c,x+1,y+2,1,3,look.turf[2]);box(c,x+1,y,1,1,'#ffffff');
+    }
+  }else if(look.detail==='ember'){
+    for(let j=0;j<w*.22;j++){
+      const x=Math.floor(-L+r()*w),y=4+Math.floor(r()*Math.max(3,bottoms[x+L]-6));
+      if(j%4===0)glow(c,x,y,5,look.turf[3]+'55');
+      box(c,x,y,1,1,r()<.5?look.turf[3]:look.turf[5]);
+    }
+  }
   // Blooming turf, with the brightest pixels on the actual landing plane.
+  const turf=look.turf;
   for(let i=-gl-1;i<=half;i+=2){
     const h=Math.floor(r()*4+3);
-    box(c,i,-1,2,h+4,'#44204d');box(c,i,0,2,h+1,'#812c65');
-    box(c,i,0,2,h-1,'#d84380');box(c,i,0,2,1+r()*2,'#fa7299');
-    box(c,i,-1,2,1+r(),r()>.4?'#ffb49f':'#ffdda6');
-    if(r()<.65)box(c,i,-1-r()*2,1,2,'#fc7aa7');
-    if(r()<.45)box(c,i+1,h+1,1,2,'#ad3877');
+    box(c,i,-1,2,h+4,turf[0]);box(c,i,0,2,h+1,turf[1]);
+    box(c,i,0,2,h-1,turf[2]);box(c,i,0,2,1+r()*2,turf[3]);
+    box(c,i,-1,2,1+r(),r()>.4?turf[4]:turf[5]);
+    if(r()<.65)box(c,i,-1-r()*2,1,2,turf[6]);
+    if(r()<.45)box(c,i+1,h+1,1,2,turf[7]);
   }
   for(let j=0;j<w*.15;j++){
     const x=Math.floor(r()*(gl+half)-gl);
     if(Math.abs(x)<7)continue;
     const h=Math.floor(2+r()*5);
-    line(c,x,-1,x+(r()>.5?2:-2),-h,1,'#a33474');
-    if(r()>.48)flower(c,x,0,['#ff79b3','#ffbc9d','#e198ee','#ffa576'][Math.floor(r()*4)],r);
+    line(c,x,-1,x+(r()>.5?2:-2),-h,1,look.stem);
+    if(r()>.48)flower(c,x,0,look.blooms[Math.floor(r()*4)],r);
+  }
+  if(look.detail==='snow'){
+    // A cap of snow on the turf and icicles under the rock.
+    for(let i=-gl-1;i<=half;i+=2)if(r()<.8)box(c,i,-2-Math.floor(r()*1.6),2,1+Math.floor(r()*1.5),r()<.7?'#ffffff':'#dff6ff');
+    for(let k=0;k<w*.07;k++){
+      const j=Math.floor(r()*w),len=2+Math.floor(r()*4);
+      box(c,j-L,bottoms[j]-1,1,len,'#bfe9ff');box(c,j-L,bottoms[j]+len-2,1,1,'#ffffff');
+    }
   }
   // Thorns: pale crystals with a dark rim, rising from the bare rock.
   for(const [from,count] of [[-L,tl/4],[half+1,tr/4]]){
@@ -783,7 +842,7 @@ function bunny(dst,x,y,t,q,flying,stretch,land,colors=['#ff5448','#bf2546','#ffb
   dst.drawImage(c.canvas,Math.round(x-32*sx),Math.round(y-27*sy),Math.round(47*sx),Math.round(28*sy));
 }
 
-return {makeIsland,star,flag,bunny};
+return {zones,zoneOf,makeIsland,star,flag,bunny};
 })();
 const bundle_vista=(()=>{
 const {box,clamp,glow,line,oval,random,sheet,sparkle} = bundle_paint;
@@ -1269,7 +1328,61 @@ function mix(on,notes,pops){
 }
 // Keep the familiar attack and glide, and resolve the swells into the island chord.
 const sounds={jump:[310,770,.135,.047],land:[190,80,.115,.054],gem:[1250,1660,.265,.037],fail:[260,95,.29,.036],spike:[640,70,.2,.06],win:[530,1200,.42,.052],flag:[580,880,.21,.039],
-  charm:[660,1320,.42,.05],save:[440,1180,.34,.05],crumble:[140,40,.46,.075],break:[560,330,.17,.028],crack:[900,420,.08,.04]};
+  charm:[660,1320,.42,.05],save:[440,1180,.34,.05],crumble:[140,40,.46,.075],break:[560,330,.17,.028],crack:[900,420,.08,.04],caught:[300,60,.62,.05]};
+// A shared buffer of noise for hats, snaps and the wind.
+let hiss=null;
+function noiseBuffer(){
+  if(hiss)return hiss;
+  const n=Math.floor(audio.sampleRate*1.5),b=audio.createBuffer(1,n,audio.sampleRate),d=b.getChannelData(0);
+  let seed=7;
+  for(let i=0;i<n;i++){seed=(Math.imul(seed,1664525)+1013904223)|0;d[i]=((seed>>>0)/4294967296)*2-1}
+  return hiss=b;
+}
+// A shaped oscillator of any waveform, optionally through a low-pass filter.
+function voice(bus,type,frequency,gain,life,delay=0,attack=.008,cutoff=0,end=frequency,q=.7){
+  const t=audio.currentTime+delay,osc=audio.createOscillator(),amp=audio.createGain();
+  osc.type=type;osc.frequency.setValueAtTime(frequency,t);
+  if(end!==frequency)osc.frequency.exponentialRampToValueAtTime(end,t+life*.76);
+  amp.gain.setValueAtTime(.00001,t);amp.gain.linearRampToValueAtTime(gain,t+attack);
+  amp.gain.exponentialRampToValueAtTime(.00001,t+life);
+  let out=osc;
+  if(cutoff&&audio.createBiquadFilter){
+    const f=audio.createBiquadFilter();f.type='lowpass';f.frequency.setValueAtTime(cutoff,t);f.Q.value=q;
+    osc.connect(f);out=f;
+  }
+  out.connect(amp).connect(bus);osc.start(t);osc.stop(t+life+.006);
+  osc.onended=()=>{osc.disconnect();amp.disconnect();if(out!==osc)out.disconnect()};
+}
+// A burst of filtered noise.
+function hush(bus,gain,life,delay=0,high=0,low=0){
+  if(!audio.createBuffer||!audio.createBufferSource)return;
+  const t=audio.currentTime+delay,noise=audio.createBufferSource(),amp=audio.createGain();
+  noise.buffer=noiseBuffer();noise.loop=true;
+  let node=noise;
+  for(const [kind,value] of [['highpass',high],['lowpass',low]]){
+    if(!value||!audio.createBiquadFilter)continue;
+    const f=audio.createBiquadFilter();f.type=kind;f.frequency.value=value;node.connect(f);node=f;
+  }
+  amp.gain.setValueAtTime(.00001,t);amp.gain.linearRampToValueAtTime(gain,t+.003);
+  amp.gain.exponentialRampToValueAtTime(.00001,t+life);
+  node.connect(amp).connect(bus);noise.start(t);noise.stop(t+life+.01);
+  noise.onended=()=>{noise.disconnect();amp.disconnect()};
+}
+// The wind of the dusk: a steady hush that grows as it closes in.
+let gust=null;
+function wind(level){
+  if(!effects||!audio||audio.state==='closed'||!audio.createBufferSource||!audio.createBiquadFilter)return;
+  if(!gust){
+    if(!level)return;
+    const noise=audio.createBufferSource(),amp=audio.createGain(),f=audio.createBiquadFilter();
+    noise.buffer=noiseBuffer();noise.loop=true;f.type='lowpass';f.frequency.value=380;f.Q.value=.6;
+    amp.gain.value=0;noise.connect(f).connect(amp).connect(effects);noise.start();
+    gust={amp,f};
+  }
+  const t=audio.currentTime;
+  gust.amp.gain.setTargetAtTime(level*.17,t,.12);
+  gust.f.frequency.setTargetAtTime(300+1100*level,t,.2);
+}
 function partial(bus,frequency,gain,life,delay=0,attack=.009,end=frequency){
   const t=audio.currentTime+delay,osc=audio.createOscillator(),amp=audio.createGain();
   osc.type='sine';osc.frequency.setValueAtTime(frequency,t);
@@ -1312,6 +1425,11 @@ function fx(id,index=0,chain=0){
     partial(effects,hz(notes[0]),.02,.2,.07,.01,hz(notes[0]-7));
   }else if(id==='crack'){
     a=hz(notes[4]+24);b=hz(notes[2]);
+  }else if(id==='caught'){
+    // The night swallows the rabbit: a falling tone inside a gust.
+    a=hz(notes[1]);b=hz(notes[0]-24);
+    hush(effects,.05,.58,0,0,760);
+    partial(effects,hz(notes[0]),.03,.5,.08,.01,hz(notes[0]-12));
   }
   partial(effects,a,volume,length,0,.008,b);
   if(chain>0&&['land','gem','win','flag'].includes(id))
@@ -1357,15 +1475,16 @@ function resonate(index,chain,action){
   }
 }
 
-return {font,$,label,icon,medal,word,hud,songSource,unlock,backing,mixScore,mix,partial,fx,hz,chordOf,resonate};
+return {font,$,label,icon,medal,word,hud,songSource,unlock,backing,mixScore,mix,voice,hush,wind,partial,fx,hz,chordOf,resonate};
 })();
 const bundle_score=(()=>{
-const {backing,chordOf,partial,hz} = bundle_ui;
+const {backing,chordOf,partial,voice,hush,hz} = bundle_ui;
 
-// The soundtrack. A quiet pulse that plays the current island's chord, so it
-// always agrees with the jump and landing notes. Nothing here can delay a jump:
-// a jump tells the music when it will land, and the music moves to meet it.
-let STEP=.26;const AHEAD=.13;
+// The soundtrack. A pulse in the current island's chord, so it always agrees
+// with the jump and landing notes, and a new arrangement for every land.
+// Nothing here can delay a jump: a jump tells the music when it will land,
+// and the music moves to meet it.
+let STEP=.25;const AHEAD=.13;
 // Eight steps to a bar. Numbers are chord tones, 5 and up are an octave higher.
 const figures=[
   [1,3,2,4,3,2,4,-1],
@@ -1374,13 +1493,54 @@ const figures=[
   [1,2,4,3,6,4,-1,3]
 ];
 const sparks=[[7,-1,-1,8,-1,-1,6,-1],[-1,9,-1,-1,7,-1,8,-1],[8,-1,7,-1,-1,9,-1,-1],[-1,-1,9,-1,8,-1,-1,7]];
-let next=0,count=0,index=0,chain=0,meet=null,resting=false,awake=false;
-
-function pluck(tones,n,t,v,life=.85){
+// Tunes on the major pentatonic, two bars each. -1 rests.
+const scale=[60,62,64,67,69,72,74,76,79,81,84,86,88];
+const tunes=[
+  [4,-1,5,7,-1,5,4,2, -1,2,4,-1,2,0,-1,-1],
+  [7,5,4,-1,5,4,2,-1, 4,2,0,-1,2,-1,4,5],
+  [0,-1,2,4,-1,5,4,-1, 7,-1,5,4,2,-1,0,-1],
+  [5,7,9,-1,7,5,-1,4, 5,4,2,0,-1,2,4,-1],
+  [2,4,5,-1,4,2,-1,0, 2,-1,4,5,7,-1,5,4],
+  [9,-1,7,5,-1,4,5,7, -1,5,4,2,-1,4,-1,-1]
+];
+// Bass: 0 is the root, 1 the fifth, 2 the root an octave up.
+const basses=[[0,-1,-1,0,-1,-1,1,-1],[0,-1,0,-1,1,-1,2,-1],[0,-1,-1,1,-1,0,-1,1],[0,-1,2,-1,0,-1,1,-1]];
+// Drums: k kick, h hat, o open hat, s snap.
+const drums=['........','k...k...','k.h.k.h.','k.hsk.ho','khhskhhs','k.h.s.h.','k.hsk.hs'];
+// One movement per land. Later lands cycle through them with a different tune.
+const movements=[
+  {pluck:1,bed:1,tune:-1,bass:0,drum:0},
+  {pluck:1,bed:1,tune:0,bass:0,drum:2},
+  {pluck:1,bed:0,tune:1,bass:1,drum:3},
+  {pluck:1,bed:1,tune:-1,bass:2,drum:5},
+  {pluck:0,bed:1,tune:2,bass:3,drum:1},
+  {pluck:1,bed:0,tune:3,bass:1,drum:6},
+  {pluck:1,bed:1,tune:4,bass:3,drum:4},
+  {pluck:1,bed:0,tune:5,bass:0,drum:3}
+];
+let next=0,count=0,tick=0,index=0,chain=0,meet=null,resting=false,awake=false,near=0;
+function movementAt(i){
+  const z=Math.floor(i/10),m=movements[z%movements.length];
+  if(z<movements.length||m.tune<0)return m;
+  return {...m,tune:(m.tune+Math.floor(z/movements.length))%tunes.length};
+}
+function pluck(tones,n,t,v,life=.62){
   if(n<0)return;
   const {ctx,bus}=backing(),f=hz(tones[n%5]+12*(1+Math.floor(n/5))),at=Math.max(0,t-ctx.currentTime);
-  partial(bus,f,v,life,at,.012);
-  partial(bus,f*2.002,v*.16,life*.45,at,.006);
+  voice(bus,'triangle',f,v,life,at,.006,f*3.4);
+  partial(bus,f*2.002,v*.14,life*.4,at,.004);
+}
+function lead(n,t,v){
+  if(n<0)return;
+  const {ctx,bus}=backing(),f=hz(scale[n]),at=Math.max(0,t-ctx.currentTime),life=STEP*1.7;
+  voice(bus,'square',f,v,life,at,.012,f*2.6,f,1.1);
+  voice(bus,'triangle',f*1.004,v*.6,life,at,.02);
+}
+function bass(tones,n,t,v){
+  if(n<0)return;
+  const {ctx,bus}=backing(),note=n===1?tones[1]:tones[0]+(n===2?12:0),f=hz(note),at=Math.max(0,t-ctx.currentTime);
+  voice(bus,'sawtooth',f,v,.34,at,.006,Math.max(360,f*2.5),f*.995);
+  partial(bus,f,v*.7,.3,at,.004);
 }
 function bed(tones,t){
   const {ctx,bus}=backing(),at=Math.max(0,t-ctx.currentTime);
@@ -1388,24 +1548,42 @@ function bed(tones,t){
   partial(bus,hz(tones[1]),.017,3.1,at+.05,.9);
   partial(bus,hz(tones[3]),.012,3.3,at+.1,1.1);
 }
-function heart(t,v){
+function kick(t,v){
+  const {ctx,bus}=backing(),at=Math.max(0,t-ctx.currentTime);
+  voice(bus,'sine',165,v,.22,at,.002,0,44);
+  hush(bus,v*.35,.018,at,1800);
+}
+function hat(t,v,open){
   const {ctx,bus}=backing();
-  partial(bus,104,v,.24,Math.max(0,t-ctx.currentTime),.005,46);
+  hush(bus,v,open?.12:.035,Math.max(0,t-ctx.currentTime),6500);
+}
+function snap(t,v){
+  const {ctx,bus}=backing(),at=Math.max(0,t-ctx.currentTime);
+  hush(bus,v,.08,at,1400,7000);
+  voice(bus,'triangle',215,v*.9,.06,at,.002,0,160);
 }
 function sound(t){
-  const tones=chordOf(index),k=count%8,bar=Math.floor(count/8);
+  const tones=chordOf(index),k=count%8,bar=Math.floor(count/8),m=movementAt(index);
   const figure=figures[(Math.floor(index/10)+bar)%figures.length];
   const accent=k===0?1.25:k%2?.8:1;
   // Each landing already rings a full chord, so the pad only fills a long wait.
-  if(k===0&&(bar||resting))bed(tones,t);
+  if(k===0&&(bar||resting)&&m.bed)bed(tones,t);
   if(resting){
     if(k%2===0)pluck(tones,figure[k],t,.014,1.2);
     return;
   }
-  pluck(tones,figure[k],t,.024*accent);
+  if(m.pluck)pluck(tones,figure[k],t,.024*accent);
+  if(m.bass>=0)bass(tones,basses[m.bass][k],t,.05);
+  if(m.tune>=0)lead(tunes[m.tune][tick%16],t,.017);
+  // The drums. The dusk closing in brings the heartbeat whatever the land.
+  const beat=drums[m.drum][k];
+  if(beat==='k'||(near>.55&&k%4===0))kick(t,k===0?.1:.08);
+  if(beat==='h'||beat==='o')hat(t,near>.55?.026:.019,beat==='o');
+  if(beat==='s')snap(t,.03);
   // A center landing adds an answering voice. Moonrise adds a heartbeat.
   if(chain>0)pluck(tones,sparks[bar%sparks.length][k],t,chain>=3?.015:.010,1.1);
-  if(chain>=3&&k%4===0)heart(t,k?.07:.1);
+  if(chain>=3&&k%4===0&&m.drum<1)kick(t,k?.07:.1);
+  tick++;
 }
 // Called every frame. Schedules a little ahead on the audio clock.
 function groove(on){
@@ -1430,7 +1608,7 @@ function groove(on){
 function takeoff(seconds){
   const b=backing();
   if(!b||!awake||!(seconds>.1))return;
-  const now=b.ctx.currentTime,parts=Math.max(2,Math.round(seconds/STEP));
+  const now=b.ctx.currentTime,parts=Math.max(3,Math.round(seconds/STEP));
   resting=false;
   meet={at:now+seconds,step:seconds/parts,n:0};
   next=now+meet.step;
@@ -1438,7 +1616,7 @@ function takeoff(seconds){
 function touchdown(island,perfect,level=0){
   index=island;chain=perfect;meet=null;count=0;resting=false;
   // The pulse quickens as the course gets harder.
-  STEP=.26-.06*Math.min(1,level/11);
+  STEP=.25-.07*Math.min(1,level/11);
   const b=backing();
   if(b&&awake)next=b.ctx.currentTime;
 }
@@ -1447,9 +1625,11 @@ function settle(){
   const b=backing();
   if(b&&awake)next=b.ctx.currentTime+.55;
 }
-function overture(){index=0;chain=0;meet=null;count=0;resting=false;STEP=.26}
+// How close the dusk is, from 0 to 1. Near, the drums push.
+function menace(level){near=level}
+function overture(){index=0;chain=0;meet=null;count=0;tick=0;resting=false;near=0;STEP=.25}
 
-return {groove,takeoff,touchdown,settle,overture};
+return {groove,takeoff,touchdown,settle,menace,overture};
 })();
 const bundle_courses=(()=>{
 const {clamp,random} = bundle_paint;
@@ -1564,6 +1744,8 @@ function course(mode,day=today()){
   s.kind=mode;s.day=day;s.seed=daily?Number(day.split('-').join('')):43841;
   s.ps=[s.ps[0]];s.base=0;
   for(let i=1;i<=10;i++)s.ps.push(nextIsland(i,s.seed,s.ps[i-1],daily));
+  // Endless is a chase: the dusk starts well off screen and never stops.
+  if(!daily)s.dusk={x:s.ps[0].x-330,speed:0};
   // Every daily has at least one thorned island.
   if(daily&&!s.ps.some(p=>p.thorn))s.ps[7].thorn=[0,4*(s.ps[7].w>=34?3:2)];
   return s;
@@ -2354,9 +2536,9 @@ const {levels,position,launch,impact,sample,thorned,hold,GRAVITY} = bundle_physi
 const {newRun,charge,energy,release,advance,player} = bundle_run;
 const {clamp,box,glow,line,oval,sparkle} = bundle_paint;
 const {scenery} = bundle_vista;
-const {makeIsland,star,flag,bunny} = bundle_sprites;
-const {$,hud,icon,label,medal,word,unlock,fx,mix,mixScore,resonate,songSource} = bundle_ui;
-const {groove,takeoff,touchdown,settle,overture} = bundle_score;
+const {makeIsland,star,flag,bunny,zoneOf} = bundle_sprites;
+const {$,hud,icon,label,medal,word,unlock,fx,mix,mixScore,resonate,songSource,wind} = bundle_ui;
+const {groove,takeoff,touchdown,settle,overture,menace} = bundle_score;
 const {loadTrack,syncTrack,clearTrack} = bundle_track;
 const {course,extend,today,points,scarves,starTotal,perfectRadius} = bundle_courses;
 const {badge,aurora,skyFlare,guideLight,aimMark,ripple} = bundle_glow;
@@ -2382,7 +2564,7 @@ const toBeat=(goal,current,distance=false)=>distance?goal+1-current:10*Math.floo
 const progress={
   book:fresh(today(),data.book),lights:valid(data.lights),bestScore:valid(data.bestScore),
   lifetime:valid(data.lifetime),endlessChain:valid(data.endlessChain),thorns:valid(data.thorns),
-  charms:valid(data.charms),cracks:valid(data.cracks),
+  charms:valid(data.charms),cracks:valid(data.cracks),chased:valid(data.chased),
   bed:valid(data.bed??72,100),
   unlocked:valid(data.unlocked,11), cleared:valid(data.cleared,12),
   level:valid(data.level,valid(data.unlocked,11)),sound:data.sound!==false,
@@ -2447,13 +2629,13 @@ function topLayer(){
   if(!dirty)return;dirty=false;
   showHud(s,progress,$('chase').textContent,$('quick').hidden,$('hint').style.opacity!=='0',notice?$('message').textContent:'',reduce);
 }
-const skies=[0,3,6,9,11,8,2,7];
-const sky=n=>skies[Math.floor(n/10)%skies.length];
+const sky=n=>zoneOf(n).sky;
+const lookFor=i=>s.kind==='endless'?zoneOf(i):zoneOf(0);
 function buildScene(){
   oldBG=null;
   const theme=s.kind==='endless'?sky(s.visited):s.level;
   BG=scenery(W,H,theme);bloom=aurora(W,H);
-  islands=s.ps.map((p,i)=>makeIsland(p,i+(s.base||0)+(s.kind?5:s.level)*25,W));
+  islands=s.ps.map((p,i)=>makeIsland(p,i+(s.base||0)+(s.kind?5:s.level)*25,W,lookFor(i+(s.base||0))));
 }
 function resize(){
   invalidate();
@@ -2472,7 +2654,7 @@ function reset(level,start=false,kind=''){
   progress.book=fresh(today(),progress.book);
   s=kind?course(kind):newRun(level,progress.check[level]?levels[level].checkpoint:0);
   Object.assign(s,{chain:0,longest:0,exact:0,score:0,full:s.i===0,rewardUntil:0,
-    factor:1,plus:0,lights:0,best:kind==='daily'?bestDaily():progress.bestScore,light:0,gotCrown:false,precise:false});
+    factor:1,plus:0,lights:0,best:kind==='daily'?bestDaily():progress.bestScore,light:0,gotCrown:false,precise:false,menace:0,pan:0,warned:false});
   s.initialBest=s.best;s.initialFar=progress.endless;
   if(kind==='endless'){
     recordMark=label('FAR '+s.initialFar);
@@ -2571,13 +2753,13 @@ function scoreLanding(type,pos){
       if(s.ps[s.i-1]?.crumble)progress.cracks++;
       if(s.base!==oldBase)islands.shift();
       while(islands.length<s.ps.length){
-        const i=islands.length;islands.push(makeIsland(s.ps[i],i+s.base+125,W));
+        const i=islands.length;islands.push(makeIsland(s.ps[i],i+s.base+125,W,lookFor(i+s.base)));
       }
       if(s.visited%10===0){
         oldBG=reduce?null:BG;changedSky=s.t;
         BG=scenery(W,H,sky(s.visited));
         burst(pos.x,pos.y-4,['#ffd49d','#fffadc','#a7f9eb'],26,1.55);
-        message('Island '+s.visited+'  ·  New sky',1.45);
+        message('Island '+s.visited+'  ·  '+zoneOf(s.visited).name,1.6);
       }
       if(s.before<=s.initialBest&&s.score>s.initialBest&&s.initialBest)message('New best  ·  '+s.score+' pts',1.45);
       if(delta)message(stars(progress.book)===3?'All three stars lit!':'Starbook  ·  '+stars(progress.book)+' of 3',1.5);
@@ -2630,12 +2812,13 @@ function event(type,pos){
     play('crumble');burst(pos.x,pos.y+5,['#3a2550','#6c4d86','#9b7fb5','#2a1a3e'],22,1.1,true);return;
   }
   if(type==='fail'){
-    settle();play(s.spiked?'spike':'fail');
-    burst(pos.x,pos.y-10,s.spiked?['#e9d8ff','#ff8fb0','#fff6e6']:s.crumbled?['#9b7fb5','#ffd08c','#fffbe1']:['#ffd08c','#ff9eb4','#fffbe1'],s.spiked?26:18,1.45);
+    settle();play(s.caught?'caught':s.spiked?'spike':'fail');
+    burst(pos.x,pos.y-10,s.caught?['#3b2a6e','#6b5cc9','#b8a9ff']:s.spiked?['#e9d8ff','#ff8fb0','#fff6e6']:s.crumbled?['#9b7fb5','#ffd08c','#fffbe1']:['#ffd08c','#ff9eb4','#fffbe1'],s.spiked?26:18,1.45);
     s.chain=0;s.factor=1;s.rewardUntil=0;$('reward').hidden=true;drawHud();
     if(s.kind){
       const next=s.ps[s.i+1],f=s.flight,back=!!f?.hit&&f.hit.index===s.i;
-      if(s.spiked)s.miss='Spiked';
+      if(s.caught)s.miss='Caught';
+      else if(s.spiked)s.miss='Spiked';
       else if(s.crumbled)s.miss='Crumbled';
       else if(f&&!back){
         const drop=(-f.vy+Math.sqrt(Math.max(0,f.vy*f.vy+2*GRAVITY*(next.y-f.y))))/GRAVITY;
@@ -2645,7 +2828,8 @@ function event(type,pos){
       if(s.kind==='endless'){
         const short=s.spiked?s.spiked<0:s.miss==='Too short';
         ghost=f&&!back?{at:s.visited,q:f.power,short}:null;
-        s.hint=s.spiked?(short?'Thorns on the near edge. Hold a little longer.':'Thorns on the far edge. Ease off the power.'):
+        s.hint=s.caught?'The dusk caught you. Jump as soon as you land.':
+          s.spiked?(short?'Thorns on the near edge. Hold a little longer.':'Thorns on the far edge. Ease off the power.'):
           s.crumbled?'Cracked rock falls soon after you land. Jump sooner.':
           s.miss==='Fell'?'The rock behind you was already falling.':
           short?'Aim farther along the arc.':'Try a little less power.';
@@ -2665,7 +2849,13 @@ function step(now){
   const dt=Math.min(.085,(now-last)/1000);last=now;
   if(panel)return;
   advance(s,dt,event);
-  if(s.mode==='lost'&&s.t-s.endTime>(s.spiked?.5:s.crumbled?.75:.31)){
+  // The dusk: how close it is drives the darkness, the wind and the drums.
+  s.menace=s.dusk?clamp(1-(player(s).x-s.dusk.x)/170,0,1):0;
+  menace(['lost','done'].includes(s.mode)?0:s.menace);
+  // The camera pans ahead of the dusk, so the night is seen coming.
+  const ease=s.menace*s.menace*(3-2*s.menace);
+  s.pan+=(ease*W*.27-s.pan)*(reduce?1:1-Math.exp(-dt*6));
+  if(s.mode==='lost'&&s.t-s.endTime>(s.caught?.8:s.spiked?.5:s.crumbled?.75:.31)){
     s.mode='done';results='result';openPanel('result');return;
   }
   s.light+=((s.chain>=3?1:0)-s.light)*(1-Math.exp(-dt*4));
@@ -2727,6 +2917,75 @@ function guide(pos,q,ghost){
   sparkle(c,tip.x,tip.y-1,3,precise?'#90ffe4':good?'#fff39c':'#ff896c');
   c.globalAlpha=1;
 }
+// What drifts through the air depends on the land: petals, leaves, snow,
+// fireflies, embers or stardust. All of it moves more slowly than the terrain.
+function drift(kind,ambient){
+  const n=W*.115;
+  for(let j=0;j<n;j++){
+    const base=j*83.153+W*20-camX*.28;
+    if(kind==='snow'){
+      const x=((base-ambient*(2+j%5))%W+W)%W+Math.sin(ambient*1.2+j)*6,y=(j*39.8+ambient*(9+j%7))%(H*1.04)-H*.02;
+      c.globalAlpha=.5+.4*Math.sin(j*1.7);
+      box(c,x,y,j%3===0?2:1,j%3===0?2:1,j%4===0?'#dff6ff':'#ffffff');
+    }else if(kind==='leaves'){
+      const x=((base-ambient*(13+j%9))%W+W)%W+Math.sin(ambient*2.1+j)*4,y=(j*39.8+ambient*(10+j%6))%(H*1.04)-H*.02;
+      const flat=Math.sin(ambient*5+j)>0;
+      c.globalAlpha=.6+.35*Math.sin(ambient*2+j);
+      box(c,x,y,flat?2:1,flat?1:2,['#f7a53a','#d9742a','#ffd27a','#b4501f'][j%4]);
+    }else if(kind==='fireflies'){
+      if(j%2)continue;
+      const x=((base-ambient*(1+j%3)+Math.sin(ambient*.7+j)*14)%W+W)%W,y=H*.3+((j*39.8+Math.sin(ambient*.9+j*2)*12)%(H*.62));
+      const a=Math.max(0,Math.sin(ambient*2.3+j*1.7))**3;
+      if(a<.05)continue;
+      c.globalAlpha=a;glow(c,x,y,4,'#c8ff6a50');box(c,x,y,1,1,'#eaff9a');
+    }else if(kind==='embers'){
+      const x=((base-ambient*(5+j%6))%W+W)%W+Math.sin(ambient*3+j)*2,y=H*1.02-((j*39.8+ambient*(11+j%7))%(H*1.04));
+      c.globalAlpha=.4+.5*Math.abs(Math.sin(ambient*6+j));
+      box(c,x,y,1,1,j%3===0?'#ffd27a':'#ff8a3a');
+      if(j%6===0)glow(c,x,y,3,'#ff6a2a40');
+    }else if(kind==='stardust'){
+      const x=((base-ambient*(2+j%4))%W+W)%W,y=(j*39.8+ambient*(1+j%3))%H;
+      const a=.5+.5*Math.sin(ambient*3+j*2.3);
+      c.globalAlpha=a*a;
+      if(j%7===0)sparkle(c,x,y,1,'#ffffff');else box(c,x,y,1,1,j%3===0?'#bdb7ff':'#ffffff');
+    }else{
+      const x=((base-ambient*(3+j%8))%W+W)%W,y=H*.4+((j*39.8+ambient*(2+j%6))%(H*.6));
+      c.globalAlpha=.55+.38*Math.sin(ambient*1.5+j);
+      if(j%4===0)box(c,x+Math.sin(j+ambient*2)*3,y,2,1,'#ffa6bd');
+      else {box(c,x,y,1,1,'#ffd582');if(j%5===0)glow(c,x,y,3,'#ff924630')}
+    }
+  }
+  c.globalAlpha=1;
+}
+// The dusk: a wall of night that follows the rabbit. Everything it passes is lost in it.
+function nightfall(t,xo,yo){
+  const d=s.dusk;
+  if(!d)return;
+  const fx=d.x,left=-xo-12,top=-yo-12,hgt=H+24;
+  if(s.menace>.3&&!s.warned&&s.mode==='ground'){
+    s.warned=true;
+    if(progress.chased<3){progress.chased++;persist();message('The dusk is chasing you  ·  Keep moving',2.2)}
+  }
+  if(fx<left-30)return;
+  c.globalAlpha=.95;box(c,left,top,Math.max(0,fx-left-26),hgt,'#0a0720');
+  const g=c.createLinearGradient(fx-28,0,fx+26,0);
+  g.addColorStop(0,'#0a0720f2');g.addColorStop(.5,'#1a0f3ab0');g.addColorStop(1,'#2a1a5000');
+  c.globalAlpha=1;box(c,fx-28,top,54,hgt,g);
+  if(!reduce){
+    // Ragged wisps along the edge, and motes of night drifting inside it.
+    for(let yy=top;yy<top+hgt;yy+=5){
+      const wob=Math.sin(yy*.21+t*3.1)*7+Math.sin(yy*.07-t*1.7)*9;
+      c.globalAlpha=.5;box(c,fx-6+wob,yy,13+Math.sin(yy*.5+t*5)*6,5,'#120b2c');
+    }
+    for(let k=0;k<14;k++){
+      const u=(t*.6+k*.37)%1,mx=fx-8-k*11-u*26,my=top+((k*97.3+t*(5+k%5))%hgt);
+      if(mx<left)continue;
+      c.globalAlpha=.35+.45*Math.sin(t*4+k);
+      sparkle(c,mx,my,k%4===0?1:0,'#8c7bff');
+    }
+  }
+  c.globalAlpha=1;
+}
 function marker(p,x,y,t){
   if(s.kind!=='endless'||!p)return;
   const tag=p===target&&beatMark?beatMark:p===s.initialFar?recordMark:null;
@@ -2766,17 +3025,9 @@ function paint(){
     c.globalAlpha=1;
   }
   if(s.light>.01)skyFlare(c,W,H,ambient-(s.startLight||0),bloom,s.light,reduce);
-  const startX=Math.round(Math.min(W*.211,114)),baseY=Math.round(H*(H>W?.59:.649));
+  const startX=Math.round(Math.min(W*.211,114)+(s.pan||0)),baseY=Math.round(H*(H>W?.59:.649));
   const xo=Math.round(startX-camX),yo=Math.round(baseY-camY);
-  // Specks of pollen and petals drift more slowly than the terrain.
-  for(let j=0;j<W*.115;j++){
-    const x=((j*83.153+W*20-camX*.28-ambient*(3+j%8))%W+W)%W;
-    const y=H*.4+((j*39.8+ambient*(2+j%6))%(H*.6));
-    const a=.55+.38*Math.sin(ambient*1.5+j);
-    c.globalAlpha=a;
-    if(j%4===0)box(c,x+Math.sin(j+ambient*2)*3,y,2,1,'#ffa6bd');
-    else {box(c,x,y,1,1,'#ffd582');if(j%5===0)glow(c,x,y,3,'#ff924630')}
-  }
+  drift(s.kind==='endless'?zoneOf(s.visited).drift:'petals',ambient);
   c.globalAlpha=1;c.save();c.translate(xo,yo);
   const base=s.base||0;
   let shakeX=0;
@@ -2846,7 +3097,7 @@ function paint(){
       }
     }
   }
-  if(!['return','lost','done'].includes(s.mode)||s.ps[s.i]?.end){
+  if(!['return','lost','done'].includes(s.mode)||s.ps[s.i]?.end||s.caught){
     const colors=scarves[progress.scarf].ink;
     if(!reduce&&s.precise&&s.land)ripple(c,pos.x,pos.y,t-s.land.time);
     if(s.chain>=3)guideLight(c,pos.x,pos.y,ambient,s.chain,colors,reduce);
@@ -2891,7 +3142,22 @@ function paint(){
     const x=a.x+d*a.dx,y=a.y+d*a.dy+72*d*d;
     if(a.kind)sparkle(c,x,y,1,a.color);else box(c,x,y,1.6,1.4,a.color);
   }
+  nightfall(t,xo,yo);
   c.restore();
+  if(s.menace>.02){
+    // The night presses in from the left as the dusk draws near, even before its edge shows.
+    const m=s.menace,hex=a=>Math.round(255*clamp(a,0,1)).toString(16).padStart(2,'0');
+    c.globalAlpha=.28*m*m;box(c,0,0,W,H,'#0a0720');
+    const g=c.createLinearGradient(0,0,W*.42,0);
+    g.addColorStop(0,'#0a0720'+hex(.85*m));g.addColorStop(.5,'#140b30'+hex(.3*m));g.addColorStop(1,'#0a072000');
+    c.globalAlpha=1;box(c,0,0,W*.42,H,g);
+    if(m>.55&&!reduce){
+      const pulse=.3+.25*Math.sin(t*9),v=c.createLinearGradient(0,0,W*.3,0);
+      v.addColorStop(0,'#6a2a8a'+hex((m-.55)/.45*pulse));v.addColorStop(1,'#6a2a8a00');
+      box(c,0,0,W*.3,H,v);
+    }
+    c.globalAlpha=1;
+  }
   if(s.mode==='return'){
     c.globalAlpha=reduce?0:Math.sin((s.t-s.missed)/.43*Math.PI)*.56;
     box(c,0,0,W,H,'#1a143b');c.globalAlpha=1;
@@ -3116,6 +3382,7 @@ function openPanel(kind){
     plaque.setAttribute('aria-label',s.score+' points');plaque.append(resultBanner(s.score,newBest||wins));stats.append(plaque);
     report([[s.best,'Best score'],[s.visited,'Islands'],[s.longest,'Best chain']]);
     if(s.saves)award('Charm spent  ·  '+(s.saves===1?'one fall forgiven':s.saves+' falls forgiven'),charm('star'));
+    if(!daily&&s.visited>=10&&Math.floor(s.visited/10)>Math.floor(s.initialFar/10))award('New land  ·  '+zoneOf(s.visited).name,charm('endless'));
     if(daily)award(s.visited+' of 10 islands  ·  '+s.exact+' perfect');
     else{
       if(wins)award('You beat '+target+' by '+(chaseValue()-target)+' '+unit()+'!',charm('crown'));
@@ -3156,7 +3423,7 @@ function openPanel(kind){
     if(unlocked.length)action('Try a scarf',()=>openPanel('closet'));
     action('Modes',()=>openPanel('challenges'));
     tip.textContent=daily?'100 points per island. Perfect chains add up to 50 points per landing.':
-      !s.visited?'Hold to aim. Release on mint to score 2×.':s.spiked?s.hint+' The flowers are always safe.':s.crumbled?s.hint+' Cracked rock is marked before you land.':s.visited<5&&s.longest<2?'Chain center landings for 2×, 3×, 4× and 5×.':(s.hint||'')+' The pink mark shows your last try.';
+      !s.visited?'Hold to aim. Release on mint to score 2×.':s.caught?s.hint+' It moves faster the farther you go.':s.spiked?s.hint+' The flowers are always safe.':s.crumbled?s.hint+' Cracked rock is marked before you land.':s.visited<5&&s.longest<2?'Chain center landings for 2×, 3×, 4× and 5×.':(s.hint||'')+' The pink mark shows your last try.';
   }else{
     heading('PAUSED');
     action('Resume',closePanel);
@@ -3165,7 +3432,7 @@ function openPanel(kind){
     action('Scarves',()=>openPanel('closet'),scarves[progress.scarf].name);
     if(s.kind==='endless')action('Starbook',()=>openPanel('goals'),stars(progress.book)+' / 3 today');
     else action('Choose level',()=>openPanel('map'));
-    tip.textContent=s.kind==='endless'?'10 points per island. Hit the center for 2×, 3×, 4× and 5×. Five in a row earn a charm that forgives one fall.':'Release when the marker turns mint. Three perfect landings in a row light up the sky.';
+    tip.textContent=s.kind==='endless'?'The dusk follows you: keep moving. 10 points per island, center landings for 2× to 5×. Five in a row earn a charm that forgives one fall.':'Release when the marker turns mint. Three perfect landings in a row light up the sky.';
   }
   $('panel').scrollTop=0;menu.firstChild.focus({preventScroll:true});
 }
@@ -3246,6 +3513,7 @@ window.addEventListener('resize',()=>{resize();paint()});
 function tick(now){
   if(!panel){step(now);paint()}
   groove(scoreOn);
+  if(progress.sound&&progress.pops)wind(panel||!s.dusk||['lost','done'].includes(s.mode)?0:s.menace);
   requestAnimationFrame(tick);
 }
 hud();setSound();reset(0,true,'endless');paint();requestAnimationFrame(tick);
