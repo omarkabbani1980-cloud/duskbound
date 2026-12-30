@@ -396,17 +396,315 @@ function stamp(c,rows,x,y,pal,size=1){
 
 return {sheet,clamp,random,box,line,oval,glow,sparkle,stamp};
 })();
-const bundle_run=(()=>{
-const {levels,position,impact,impactAt,power,launch,sample,thorned,hold,pace,gravity,GRAVITY} = bundle_physics;
+const bundle_waves=(()=>{
 const {clamp} = bundle_paint;
+const {position,impact,launch,gravity} = bundle_physics;
+
+// Waves. Every land of Endless is a wave: ten islands with their own way to
+// move, all on one finger. The first land teaches the jump. From the second,
+// each land brings a new mechanic, and the ninth island of a land is a real
+// island again where the next wave begins. After eight lands the cycle
+// repeats a tier harder.
+const waves=[
+  {id:'jump',name:'THE AWAKENING',tip:'Hold to aim  ·  Release to jump'},
+  {id:'firefly',name:'FIREFLY FLIGHT',tip:'Hold to rise  ·  Fly through the rings',segment:true},
+  {id:'ice',name:'FROZEN LAKE',tip:'Tap to hop the cracks  ·  Hold to drop sooner',segment:true},
+  {id:'swing',name:'SWINGING FOREST',tip:'Hold to catch a branch  ·  Let go on the rise',segment:true},
+  {id:'gravity',name:'GRAVITY SHIFT',tip:'Tap to flip  ·  Land on the glow',segment:true},
+  {id:'bounce',name:'MOONBOUNCE',tip:'Tap as you land  ·  Keep the bounce'},
+  {id:'vanish',name:'VANISHING ISLANDS',tip:'Remember them  ·  They fade in a blink'},
+  {id:'shadow',name:'SHADOW CHASE',tip:'Your shadow follows  ·  Perfects keep it back'}
+];
+// The wave of the gap that arrives at island i. Island 10n is the last of
+// its land, so it belongs to the wave before it.
+function waveOf(i){
+  const land=Math.floor(Math.max(0,i-1)/10);
+  return {...waves[land%waves.length],tier:Math.floor(land/waves.length),land};
+}
+// The wave the rabbit is in, standing on its island.
+const nextWave=s=>waveOf(s.i+(s.base||0)+1);
+const segment=w=>!!w?.segment;
+// Perfect radius, as the courses define it.
+const radius=p=>Math.min(10,Math.max(5.4,p.w*.215));
+// Speeds in art pixels a second. The second cycle and on run faster.
+const speeds={firefly:112,ice:92,gravity:96};
+const speedOf=(id,tier)=>(speeds[id]||0)*(1+.09*Math.min(3,tier));
+const FLIP=.307;     // seconds from floor to ceiling in Gravity Shift
+const BREAK=1.25;    // seconds an old branch holds in the second cycle's forest (quicker after)
+const GUST=2.3;      // seconds between lightning gusts in the second cycle's firefly flight
+const breakAt=tier=>BREAK-.2*Math.min(2,Math.max(0,tier-1));
+const gustEvery=tier=>GUST-.3*Math.min(2,Math.max(0,tier-1));
+const HOP=270;       // the upward speed of a hop on the lake, at the first gravity
+const REACH=96;      // how far the scarf reaches for a branch
+const SWING=Number(globalThis.duskbound?.swing)||330;     // the speed at the bottom of every swing
+const FLING=Number(globalThis.duskbound?.fling)||1.2;     // a release flings the rabbit a little faster than the swing
+const FOREST=Number(globalThis.duskbound?.forest)||.5;    // the forest's air is thick: gravity feels lighter there
+const SPACING=Number(globalThis.duskbound?.spacing)||160;
+// A hop always hangs in the air the same time, whatever the gravity, so it
+// always clears the same crack.
+const hopSpeed=v=>HOP*(v.g/1400)*(1+.03*Math.min(2,v.tier));
+const hopLength=v=>2*hopSpeed(v)/v.g*v.vx;
+
+// Island geometry inside a segment wave. `prev` is the island before this one.
+// k counts the events of the wave, 0 to 8; the tenth island is a real island
+// where the wave ends.
+function waveIsland(w,i,prev,r){
+  const k=(i-1)%10,last=k===9,tier=Math.min(2,w.tier),ramp=k/8;
+  const base={star:-1,axis:null,amp:0,freq:0,phase:0,end:false,thorn:null,crumble:false,wave:w.id,tier:w.tier};
+  if(w.id==='firefly'){
+    if(last)return {...base,wave:'land',after:'firefly',x:prev.x+150,y:clamp(prev.y+56,-38,18),w:30+Math.round(r()*4)};
+    const y=k===0?prev.y-44:clamp(prev.y+(r()-.5)*(56+28*ramp+30*Math.min(1,tier)),-125,-12);
+    return {...base,x:prev.x+(k===0?128:164)+Math.round(r()*14),y:Math.round(y),w:Math.round(44-10*ramp-4*tier)};
+  }
+  if(w.id==='ice'){
+    const lake=k===0?prev.y+16:prev.lake;
+    const crack=Math.round(16+4*ramp+3*tier);
+    // The land island's rock reaches over the water, so its crack is narrow.
+    if(last)return {...base,wave:'land',after:'ice',lake,x:prev.x+96+Math.round(r()*10),y:lake-5,w:28+Math.round(r()*4),crack:14+2*tier};
+    return {...base,x:prev.x+(k===0?110:124)+Math.round(r()*18),y:lake,lake,w:28,crack};
+  }
+  if(w.id==='gravity'){
+    const floor=k===0?prev.y:prev.floor,side=k%2===0?-1:1;
+    const hole=Math.round(74+26*ramp+8*tier);
+    if(last)return {...base,wave:'land',after:'gravity',x:prev.x+128,y:floor,w:32+Math.round(r()*4),floor,side:1,hole:80+8*tier};
+    const moving=tier>0&&k>2&&r()<.5;
+    return {...base,x:prev.x+(k===0?110:128)+Math.round(r()*12),y:side<0?floor-66:floor,floor,side,hole,w:30,
+      axis:moving?'x':null,amp:8,freq:1.6+r()*.4,phase:r()*6.28};
+  }
+  if(w.id==='swing'){
+    const floor=k===0?prev.y:prev.floor;
+    if(last)return {...base,wave:'land',after:'swing',x:prev.x+118,y:clamp(floor,-38,18),w:30+Math.round(r()*4),floor};
+    const y=floor-96+(k===0?0:Math.round((r()-.5)*(8+10*Math.min(1,tier))));
+    return {...base,x:prev.x+(k===0?70:SPACING+Math.round(8*ramp))+Math.round(r()*10),y,floor,w:26};
+  }
+  return null;
+}
+
+// The simulation. s.wave holds the rabbit while a segment wave runs.
+function startWave(s,w){
+  const st=s.ps[s.i],p=position(st,s.t);
+  const v={id:w.id,tier:w.tier,t0:s.t,x:p.x,y:p.y,vx:speedOf(w.id,w.tier),vy:0,g:gravity(s.level),
+    hold:false,air:false,side:1,transit:null,rope:null,floor:st.y,landed:p.x,dead:null,pending:null,hops:0,flips:0,swings:0,fresh:true};
+  if(w.id==='firefly')v.vy=-40;
+  if(w.id==='firefly'&&w.tier>=1){v.storm=s.t+1.5;v.gust=null}
+  if(w.id==='ice'){v.lake=s.ps[s.i+1]?.lake??st.y+24;v.edge=p.x+st.w/2+2;v.ground=st.y}
+  if(w.id==='swing'){const l=launch(.62,s.level);v.vx=l.vx;v.vy=l.vy*.9;v.g=l.g*FOREST}
+  s.mode='wave';s.charge=null;s.flight=null;s.land=null;s.wave=v;
+  // A new wave starts with a full bank of night.
+  if(s.dusk)s.dusk.bank=s.dusk.max;
+  return v;
+}
+function wavePress(s){
+  const v=s.wave;if(!v||v.dead)return false;
+  v.hold=true;
+  // The press that starts a wave only starts it.
+  const first=v.fresh;v.fresh=false;
+  if(first&&(v.id==='ice'||v.id==='gravity'))return true;
+  if(v.id==='ice'&&!v.air&&v.ground===null){v.air=true;v.vy=-hopSpeed(v);v.hops++;v.hopAt=s.t;v.hopX=v.x}
+  if(v.id==='gravity'&&!v.transit){v.transit={from:v.side,t0:s.t};v.flips++}
+  return true;
+}
+function waveLift(s){
+  const v=s.wave;if(!v||v.dead)return false;
+  v.hold=false;
+  if(v.id==='swing'&&v.rope){
+    const r=v.rope;
+    if(r.taut){
+      // The fling: the swing's speed along the arc, and a little more.
+      const speed=r.om*r.len*FLING;
+      v.vx=speed*Math.cos(r.th);v.vy=-speed*Math.sin(r.th);
+      const deg=Math.atan2(-v.vy,v.vx)*180/Math.PI;
+      if(!r.spent){
+        const perfect=v.vx>0&&deg>=20&&deg<=52&&speed>=140;
+        v.pending={type:'pass',diff:clamp((deg-36)/4,-20,20),perfect,pos:{x:v.x,y:v.y},sound:'fling'};
+      }
+      v.swings++;
+    }
+    v.rope=null;
+  }
+  return true;
+}
+function grab(s,v,p,at){
+  const dx=v.x-at.x,dy=v.y-at.y,d=Math.hypot(dx,dy);
+  // The scarf catches a branch that is ahead and above, within reach.
+  if(d>REACH||dy<16||dx>4)return;
+  const len=clamp(d,40,REACH),th=Math.atan2(dx,dy);
+  // Every swing has the same energy: a fixed speed at the bottom of the arc.
+  const kin=SWING*SWING-2*v.g*len*(1-Math.cos(th));
+  const om=Math.sqrt(Math.max(40*40,kin))/len;
+  v.rope={ax:at.x,ay:at.y,len,th,om,taut:true,spent:false,at:s.t};
+  v.x=at.x+len*Math.sin(th);v.y=at.y+len*Math.cos(th);
+}
+const ticks={
+  firefly(s,v,dt){
+    // The second cycle flies through a storm: each flash of lightning brings a gust up or down.
+    if(v.storm&&s.t>=v.storm){
+      const dir=(Math.floor(v.x*.137)+v.tier)%2===0?-1:1;
+      v.vy=clamp(v.vy+dir*120,-170,190);v.gust={t:s.t,dir};v.storm=s.t+gustEvery(v.tier);
+      return {type:'cue',sound:'thunder',pos:{x:v.x,y:v.y},dir};
+    }
+    v.vy=clamp(v.vy+(v.hold?-820:640)*dt,-170,190);
+    v.x+=v.vx*dt;v.y+=v.vy*dt;
+    if(v.y<-178){v.y=-178;v.vy=Math.max(0,v.vy)}
+    const p=s.ps[s.i+1];if(!p)return null;
+    const at=position(p,s.t);
+    if(v.y>v.floor+84)return {type:'fail',reason:'Fell',pos:{x:v.x,y:v.y}};
+    if(p.wave==='land')return v.x>=at.x-112?{type:'exit'}:null;
+    if(v.x>=at.x){
+      const diff=v.y-at.y;
+      if(Math.abs(diff)<=p.w/2)return {type:'pass',diff,perfect:Math.abs(diff)<=radius(p),pos:{x:at.x,y:v.y},sound:'ring'};
+      return {type:'fail',reason:'Hit the rocks',pos:{x:at.x,y:v.y}};
+    }
+    return null;
+  },
+  ice(s,v,dt){
+    const p=s.ps[s.i+1];if(!p)return null;
+    const at=position(p,s.t);
+    const edge=p.wave==='land'?at.x-p.w/2:at.x-6,crackAt=edge-p.crack;
+    if(!v.air){
+      v.x+=v.vx*dt;
+      // Sliding off the island drops the rabbit onto the lake. Sliding into a crack is the end.
+      if(v.ground!==null){if(v.x<v.edge)return null;v.air=true;v.vy=0;v.ground=null}
+      else if(v.x>=crackAt&&v.x<edge)return {type:'fail',reason:'Fell in',pos:{x:v.x,y:v.lake},sink:true};
+      if(!v.air)return null;
+    }
+    // In the air: a hop, or the drop onto the lake. Holding past the top of the hop tucks for a quicker fall.
+    const wasBefore=v.x<edge;
+    v.vy+=v.g*(v.hold&&v.vy>0?2.4:1)*dt;v.x+=v.vx*dt;v.y+=v.vy*dt;
+    if(v.ground!==null&&v.x>=v.edge)v.ground=null;
+    // Reaching the land island's edge below its top is a bump into its side. Checked only on the
+    // frame of the crossing, so that a frame that steps past the top is a landing, not a miss.
+    if(wasBefore&&v.x>=edge&&p.wave==='land'&&v.y>at.y+3)return {type:'fail',reason:'Fell in',pos:{x:v.x,y:v.lake},sink:true};
+    const over=v.ground!==null?v.ground:v.x>=edge?at.y:v.lake;
+    if(v.vy>0&&v.y>=over){
+      v.y=over;v.air=false;v.vy=0;v.hold=false;
+      if(v.ground!==null)return null;
+      if(v.x>=crackAt&&v.x<edge)return {type:'fail',reason:'Fell in',pos:{x:v.x,y:v.lake},sink:true};
+      if(v.x>=edge){const diff=v.x-at.x;v.landed=v.x;return {type:'pass',diff,perfect:Math.abs(diff)<=radius(p),pos:{x:v.x,y:over},sound:'hop'}}
+    }
+    return null;
+  },
+  gravity(s,v,dt){
+    const p=s.ps[s.i+1];if(!p)return null;
+    const at=position(p,s.t),floor=v.floor,ceil=floor-66;
+    v.x+=v.vx*dt;
+    const holeSide=-p.side,h0=at.x-10,h1=h0+p.hole;
+    if(v.transit){
+      const u=Math.min(1,(s.t-v.transit.t0)/FLIP),from=v.transit.from<0?ceil:floor,to=v.transit.from<0?floor:ceil;
+      v.y=from+(to-from)*u*u;
+      if(u<1)return null;
+      v.side=-v.transit.from;v.transit=null;v.landed=v.x;v.y=to;
+    }
+    // Walking, or arriving, in a gap: nothing holds the rabbit.
+    if(v.side===holeSide&&v.x>=h0&&v.x<h1)return {type:'fail',reason:'Fell',pos:{x:v.x,y:v.y},dir:v.side};
+    if(v.side===p.side&&v.x>=at.x){
+      const diff=v.landed-at.x;
+      return {type:'pass',diff,perfect:Math.abs(diff)<=radius(p),pos:{x:at.x,y:at.y},sound:'flip'};
+    }
+    return null;
+  },
+  swing(s,v,dt){
+    const p=s.ps[s.i+1];if(!p)return null;
+    const at=position(p,s.t);
+    if(v.rope){
+      // The pendulum. Gravity drives it along the arc, and a breath of air slows it.
+      const r=v.rope;
+      r.om+=(-(v.g/r.len)*Math.sin(r.th)-.12*r.om)*dt;r.th+=r.om*dt;
+      v.x=r.ax+r.len*Math.sin(r.th);v.y=r.ay+r.len*Math.cos(r.th);
+      // In the second cycle the old branches give way: a creak, then the break, which flings
+      // the rabbit wherever it was, counted as a plain pass.
+      if(v.tier>=1&&!r.spent){
+        const age=s.t-r.at,limit=breakAt(v.tier);
+        if(!r.creaked&&age>=limit-.45){r.creaked=true;return {type:'cue',sound:'creak',pos:{x:r.ax,y:r.ay}}}
+        if(age>=limit){
+          const speed=Math.max(60,Math.abs(r.om)*r.len*FLING),sign=r.om>=0?1:-1;
+          v.vx=sign*speed*Math.cos(r.th);v.vy=-sign*speed*Math.sin(r.th);
+          if(v.vx<40)v.vx=40;
+          p.broken=s.t;v.rope=null;
+          return {type:'pass',diff:20,perfect:false,pos:{x:v.x,y:v.y},sound:'snap'};
+        }
+      }
+      return null;
+    }
+    v.vy+=v.g*dt;v.x+=v.vx*dt;v.y+=v.vy*dt;
+    if(v.hold&&p.wave!=='land')grab(s,v,p,at);
+    if(p.wave==='land'&&v.x>=at.x-96&&v.vy>-60)return {type:'exit'};
+    if(v.y>v.floor+96)return {type:'fail',reason:'Fell',pos:{x:v.x,y:v.y}};
+    return null;
+  }
+};
+function waveTick(s,dt){
+  const v=s.wave;
+  if(!v||v.dead)return null;
+  if(v.pending){const ev=v.pending;v.pending=null;return ev}
+  return ticks[v.id](s,v,dt);
+}
+// A charm spends itself inside a wave: the rabbit is set down safely past the
+// event it missed, which counts as a plain pass.
+function waveRescue(s,p){
+  const v=s.wave,at=position(p,s.t);
+  // The finger stays where it is: a held press goes on holding after the rescue.
+  v.dead=null;v.pending=null;
+  if(v.id==='firefly'){v.x=at.x+1;v.y=at.y;v.vy=0}
+  if(v.id==='ice'){v.x=(p.wave==='land'?at.x-p.w/2:at.x-6)+4;v.y=at.y;v.air=false;v.vy=0;v.ground=null}
+  if(v.id==='gravity'){v.side=p.side;v.transit=null;v.y=at.y;v.x=at.x+1;v.landed=at.x}
+  if(v.id==='swing'){v.rope={ax:at.x,ay:at.y,len:70,th:-.3,om:2.4,taut:true,spent:true,at:s.t};v.x=at.x+70*Math.sin(-.3);v.y=at.y+70*Math.cos(-.3)}
+}
+function waveDie(s,ev){
+  const v=s.wave;
+  v.dead={x:ev.pos.x,y:ev.pos.y,t:s.t,vx:v.id==='ice'?v.vx*.3:v.vx||0,vy:v.vy||0,dir:ev.dir||1,sink:!!ev.sink};
+  v.rope=null;v.transit=null;
+}
+// Where the rabbit is: on the lake, in the air, hanging, or falling.
+function wavePose(s){
+  const v=s.wave;
+  if(v.dead){
+    const d=s.t-v.dead.t,k=v.dead;
+    if(k.sink)return {x:k.x+k.vx*Math.min(d,.4),y:k.y+Math.min(26,34*d),v:0,flying:false,dead:true,sink:true};
+    return {x:k.x+k.vx*Math.min(d,.5),y:k.y+k.dir*(Math.max(0,k.vy)*d+330*d*d),v:k.dir*(k.vy+660*d),flying:true,dead:true};
+  }
+  const flying=v.id==='firefly'||v.id==='swing'||v.air||!!v.transit;
+  return {x:v.x,y:v.y,v:v.id==='gravity'&&v.transit?(v.transit.from<0?1:-1)*200:v.vy||0,flying,side:v.side,rope:v.rope,hold:v.hold,air:v.air};
+}
+// Where the camera should look while a wave runs.
+function waveFocus(s){
+  const v=s.wave,p=s.ps[s.i+1],at=p?position(p,s.t):{x:v.x,y:v.y};
+  if(v.id==='firefly')return {x:v.x,y:(v.y+at.y)/2};
+  if(v.id==='ice')return {x:v.x,y:v.lake-8};
+  if(v.id==='gravity')return {x:v.x,y:v.floor-30};
+  return {x:v.x,y:v.floor-44};
+}
+// Moonbounce: the power that lands on the next island with this much momentum.
+// Full momentum lands on the centre; less lands short, and little enough misses.
+function bouncePower(s,m){
+  const i=s.i,p=s.ps[i+1];if(!p)return .6;
+  const target=-(1-m)*(p.w*.5+6);
+  let best=null;
+  for(let q=.2;q<=1;q+=.004){
+    const h=impact(s.level,i,s.t,q,s.ps);
+    if(!h||h.index!==i+1)continue;
+    const off=h.x-position(p,s.t+h.dt).x;
+    if(!best||Math.abs(off-target)<Math.abs(best.off-target))best={q,off};
+  }
+  if(!best)return .6;
+  return target<-(p.w*.5)?Math.max(.2,best.q-.09):best.q;
+}
+
+return {waves,waveOf,nextWave,segment,FLIP,BREAK,GUST,HOP,REACH,SWING,FLING,FOREST,hopSpeed,hopLength,waveIsland,startWave,wavePress,waveLift,waveTick,waveRescue,waveDie,wavePose,waveFocus,bouncePower};
+})();
+const bundle_run=(()=>{
+const {levels,position,impact,power,launch,sample,thorned,hold,pace} = bundle_physics;
+const {clamp} = bundle_paint;
+const {nextWave,segment,startWave,wavePress,waveLift,waveTick,wavePose,waveRescue,waveDie,bouncePower} = bundle_waves;
 
 function newRun(level,checkpoint=0){
   return {level,ps:levels[level].platforms,i:checkpoint,save:checkpoint,t:0,charge:null,mode:'ground',
     flight:null,land:null,glide:null,attempts:0,falls:0,visited:0,
     cracked:null,gone:{},crumbled:false,spiked:0,charm:false,saves:0,dusk:null,caught:false,
-    secondWind:0,blind:null,offer:0,doomed:false,windfall:0,freed:-9,blindFailed:false};
+    secondWind:0,blind:null,offer:0,doomed:false,windfall:0,freed:-9,blindFailed:false,
+    waves:false,wave:null,waveMiss:'',bounceAt:0,momentum:.9,tap:-9,bounced:0};
 }
-function charge(s){
+function charge(s,fresh=true){
   // Caught, with a second wind to spend: holding runs the rabbit blind into the
   // dusk. The night holds its breath for a few seconds; two perfect landings break out.
   if(s.mode==='caught'&&s.dusk){
@@ -414,25 +712,26 @@ function charge(s){
     s.charge=s.t;
     return true;
   }
+  if(s.mode==='wave')return wavePress(s);
+  if(s.waves&&s.kind==='endless'){
+    const w=nextWave(s);
+    // In Moonbounce the rabbit bounces by itself: a fresh press is a tap, timed to the landing.
+    if(w.id==='bounce'&&['ground','flight'].includes(s.mode)&&s.visited>0){if(fresh)s.tap=s.t;return fresh}
+    // From the last island of a land, the next wave begins on the first press.
+    if(segment(w)&&s.mode==='ground'){
+      if(!fresh||s.charge!==null)return false;
+      startWave(s,w);wavePress(s);return true;
+    }
+  }
   if(s.mode!=='ground'||s.charge!==null)return false;
   s.charge=s.t;
-  return true;
-}
-// The scarf opens in the air: a slower fall, a little less drive, while held.
-// Opening or closing relaunches the arc from where the rabbit is.
-function scarf(s,open){
-  const f=s.flight;
-  if(s.mode!=='flight'||!f||!!f.open===open)return false;
-  const d=s.t-f.t,pos=sample(f.x,f.y,f.vx,f.vy,d,f.g),vy=f.vy+f.g*d;
-  const g=open?gravity(s.level)*.36:gravity(s.level),vx=open?f.vx*.86:f.vx/.86;
-  const vyNow=open?Math.min(vy,vy*.45):vy;
-  s.flight={...f,x:pos.x,y:pos.y,vx,vy:vyNow,g,t:s.t,open,hit:impactAt(s.i,s.t,pos.x,pos.y,vx,vyNow,g,s.ps)};
   return true;
 }
 function energy(s){
   return s.charge===null?0:power(s.t-s.charge,s.level);
 }
 function release(s){
+  if(s.mode==='wave'){waveLift(s);return false}
   if(s.mode!=='ground'||s.charge===null)return false;
   const q=energy(s),start=position(s.ps[s.i],s.t);
   s.charge=null;
@@ -443,13 +742,25 @@ function release(s){
   return true;
 }
 function resetPoint(s){
-  s.mode='ground';s.flight=s.land=s.charge=s.glide=null;s.i=s.save;
+  s.mode='ground';s.flight=s.land=s.charge=s.glide=null;s.wave=null;s.i=s.save;
   s.cracked=null;s.gone={};s.crumbled=false;s.spiked=0;s.caught=false;s.blind=null;s.doomed=false;
 }
 const abs=(s,i)=>i+(s.base||0);
 // A fall, a thorn or crumbling rock ends the run, unless a charm is held.
 // The charm carries the rabbit onto the island it was trying for, and is spent.
 function fail(s,pos,to,emit){
+  if(s.charm&&s.ps[to]&&s.mode==='wave'){
+    // Inside a wave the charm sets the rabbit down past the event it missed.
+    s.charm=false;s.saves++;s.spiked=0;s.crumbled=false;s.caught=false;
+    if(s.dusk)s.dusk.bank=s.dusk.max*.6;
+    const p=s.ps[to];
+    s.land={time:s.t,diff:0,forward:true,rescued:true,perfect:false,wave:true};
+    arrive(s,to,position(p,s.t),emit,true);
+    if(s.mode==='ground'&&p.wave!=='land')s.mode='wave';
+    if(s.mode==='wave')waveRescue(s,p);
+    emit('rescue',pos);
+    return;
+  }
   if(s.charm&&s.ps[to]){
     s.charm=false;s.saves++;s.flight=null;s.charge=null;s.spiked=0;s.crumbled=false;s.caught=false;
     // The dusk falls back after a rescue, so the saved rabbit gets a breath.
@@ -476,7 +787,15 @@ function arrive(s,index,pos,emit,rescued=false){
   const centered=!rescued&&Math.abs(s.land.diff)<=Math.min(12,p.w*.31+1);
   if(p.flag)s.save=s.i;
   if(p.end)s.mode='finish';
+  // A wave carries on past its events; it ends on the land island.
+  const wave=s.wave&&p.wave!=='land'&&s.mode==='ground';
+  if(p.wave==='land'||!s.wave)s.wave=null;
   emit(p.end?'win':p.flag?'flag':p.star>=0&&centered?'gem':'land',pos);
+  if(wave&&s.mode==='ground')s.mode='wave';
+  // Moonbounce: the next bounce comes by itself, a moment after the feet touch.
+  // Entering the wave, the rabbit waits long enough to read what to do.
+  if(s.waves&&s.mode==='ground'&&nextWave(s).id==='bounce'&&s.kind==='endless')s.bounceAt=s.t+(p.wave==='bounce'?.14:1.1);
+  else s.bounceAt=0;
 }
 // The dusk drains every frame, on the ground and in the air. It only takes
 // the rabbit on the ground, so a landing can still pull it out of the dark.
@@ -488,22 +807,26 @@ function creep(s,dt,emit){
     if(s.t-s.offer>1.6){s.secondWind=2;s.caught=true;fail(s,player(s),s.i+1,emit)}
     return true;
   }
-  if(!['ground','flight'].includes(s.mode))return false;
+  if(!['ground','flight','wave'].includes(s.mode))return false;
   d.max=pace(s.visited).grace;
   // The first jumps are calm. The dusk begins to drain from the third island.
   if(s.visited<3){d.bank=d.max;return false}
+  // The night holds its breath where a land ends, long enough to read what the next one asks.
+  if(s.waves&&s.mode==='ground'&&!s.wave&&s.visited%10===0&&s.land&&s.t-s.land.time<1.3)return false;
   d.bank=Math.min(d.max,d.bank)-dt;
   // A plain landing in the dark is the end of the second wind.
   if(s.doomed)d.bank=0;
-  if(s.mode!=='ground'||d.bank>0)return false;
+  if(s.mode==='flight'||d.bank>0)return false;
   d.bank=0;s.charge=null;
-  if(s.kind==='endless'&&!s.charm&&!s.secondWind&&!s.blind){
+  if(s.kind==='endless'&&!s.charm&&!s.secondWind&&!s.blind&&s.mode==='ground'){
     s.secondWind=1;s.offer=s.t;s.mode='caught';
     emit('offer',player(s));
     return true;
   }
   s.blind=null;s.caught=true;
-  fail(s,player(s),s.i+1,emit);
+  const pos=player(s);
+  if(s.wave)waveDie(s,{pos});
+  fail(s,pos,s.i+1,emit);
   return true;
 }
 // A landing refills the bank. Perfect landings push the dusk back hard, and
@@ -531,6 +854,49 @@ function advance(s,dt,emit){
       fail(s,pos,idx+1,emit);return;
     }
   }
+  // A segment wave begins on the first press, or by itself after a moment.
+  if(s.mode==='ground'&&s.waves&&s.kind==='endless'&&s.charge===null&&s.land&&s.t-s.land.time>1.2&&segment(nextWave(s)))startWave(s,nextWave(s));
+  if(s.mode==='wave'){
+    // Fine steps: a slow frame must not throw a swing or a hop.
+    const n=Math.max(1,Math.ceil(dt/.017)),sub=dt/n;
+    let ev=null;
+    for(let k=0;k<n&&!ev;k++){
+      const e=waveTick(s,sub);
+      // A cue is a sound and a sight, not a turn of the wave: the stepping goes on.
+      if(e&&e.type==='cue'){emit(e.sound,e.pos,e.dir);continue}
+      ev=e;
+    }
+    if(!ev)return;
+    if(ev.type==='exit'){
+      // The wave lets the rabbit down onto the land island.
+      const pos=player(s),to=s.i+1,at=position(s.ps[to],s.t);
+      const dur=clamp(Math.hypot(at.x-pos.x,at.y-pos.y)/Math.max(60,s.wave.vx||140),.5,1.3);
+      s.glide={x:pos.x,y:pos.y,to,t:s.t,dur,exit:true};s.mode='glide';
+      return;
+    }
+    if(ev.type==='pass'){
+      s.land={time:s.t,diff:ev.diff,forward:true,perfect:ev.perfect,wave:true,sound:ev.sound};
+      arrive(s,s.i+1,ev.pos,emit);
+      return;
+    }
+    s.waveMiss=ev.reason;waveDie(s,ev);
+    fail(s,ev.pos,s.i+1,emit);
+    return;
+  }
+  // Moonbounce: the rabbit springs off by itself. A tap near the landing keeps its momentum.
+  if(s.bounceAt&&s.mode==='ground'&&s.t>=s.bounceAt&&s.ps[s.i+1]){
+    s.bounceAt=0;
+    const gap=s.land?Math.abs(s.tap-s.land.time):9;
+    s.timing=gap<=.085?'perfect':gap<=.17||!s.bounced?'good':'late';
+    s.momentum=clamp(s.momentum+(s.timing==='perfect'?.3:s.timing==='good'?-.05:-.28),0,1);
+    s.bounced++;
+    const q=bouncePower(s,s.momentum),start=position(s.ps[s.i],s.t);
+    s.charge=null;
+    s.flight={...start,offset:player(s).x-start.x,...launch(q,s.level),t:s.t,hit:impact(s.level,s.i,s.t,q,s.ps),power:q,bounce:true};
+    s.mode='flight';s.land=null;s.spiked=0;s.attempts++;
+    emit('bounce',start);
+    return;
+  }
   if(s.mode==='flight'){
     const f=s.flight,a=f.hit,d=s.t-f.t;
     if(a&&d>=a.dt){
@@ -556,8 +922,8 @@ function advance(s,dt,emit){
     const g=s.glide;
     if(s.t-g.t>=g.dur){
       const pos=position(s.ps[g.to],s.t);
-      s.land={time:s.t,diff:0,forward:g.to!==s.i,rescued:true};
-      arrive(s,g.to,pos,emit,true);
+      s.land={time:s.t,diff:0,forward:g.to!==s.i,rescued:!g.exit,exit:!!g.exit,perfect:g.exit?false:undefined};
+      arrive(s,g.to,pos,emit,!g.exit);
     }
   }else if(s.mode==='return'&&s.t-s.missed>.43){
     resetPoint(s);emit('back',position(s.ps[s.i],s.t));
@@ -566,6 +932,7 @@ function advance(s,dt,emit){
   }
 }
 function player(s){
+  if(s.wave&&(s.mode==='wave'||s.wave.dead))return wavePose(s);
   if(s.glide){
     // The charm lifts the rabbit in a soft arc onto the island.
     const g=s.glide,u=clamp((s.t-g.t)/g.dur,0,1),e=1-(1-u)**3;
@@ -583,7 +950,7 @@ function player(s){
   return {x:pos.x+(s.land?s.land.diff*settle**2:0),y:pos.y,v:0};
 }
 
-return {newRun,charge,scarf,energy,release,resetPoint,push,advance,player};
+return {newRun,charge,energy,release,resetPoint,push,advance,player};
 })();
 const bundle_sprites=(()=>{
 const {box,glow,line,oval,random,sheet,sparkle,stamp} = bundle_paint;
@@ -672,8 +1039,48 @@ function portal(c,x,y){
   box(c,x-26,y-40,7,2,black);box(c,x+20,y-40,7,2,black);
   box(c,x-3,y-36,7,9,black);box(c,x-2,y-35,5,7,'#ffc065');box(c,x-1,y-34,3,5,scarlet);
 }
+// Rings of rock for Firefly Flight: an opening between two hanging boulders.
+function ring(p,r,look){
+  const half=Math.round(p.w/2),h=half+36,c=sheet(34,2*h);
+  c.translate(17,h);
+  glow(c,0,0,half+9,look.blooms[0]+'2e');
+  for(const dir of [-1,1]){
+    const top=dir<0?-half-36:half;
+    // A boulder: dark basalt with the land's turf on the face that meets the opening.
+    for(let j=0;j<36;j++){
+      const y=top+j,u=dir<0?(35-j)/35:j/35,w=Math.round(13-u*u*6+(r()-.5)*2);
+      box(c,-w,y,2*w+1,1,j%7===0?'#28173f':dark);
+      if(r()<.2)box(c,-w+Math.floor(r()*2*w),y,1,1,'#512c69');
+    }
+    const face=dir<0?-half-1:half;
+    box(c,-8,face,17,1,look.turf[2]);box(c,-6,face+(dir<0?-1:1),13,1,look.turf[4]);
+    for(let k=-7;k<=7;k+=3)if(r()<.7)box(c,k,face+(dir<0?-2-Math.floor(r()*2):2),1,1+Math.floor(r()*2),look.blooms[Math.floor(r()*4)]);
+  }
+  // The ring: two lights at the opening's edges.
+  for(const dir of [-1,1]){box(c,-1,dir*half-(dir<0?2:0),3,2,look.blooms[0]);box(c,0,dir*half-(dir<0?2:0),1,2,'#ffffff')}
+  return {img:c.canvas,ox:17,top:h};
+}
+// A glowing branch for Swinging Forest, hanging from a trunk that climbs out of view.
+function branch(p,r,look){
+  const c=sheet(64,92);
+  c.translate(32,86);
+  line(c,-2,2,-2,-84,4,trunk);box(c,-1,-84,2,86,'#2e1a48');
+  for(let k=0;k<4;k++){const y=-20-k*17,d=k%2?1:-1;line(c,-1,y,d*(8+k*2),y-6,2,trunk)}
+  line(c,-16,0,16,-2,3,trunk);line(c,-15,-1,15,-3,1,'#4a2d66');
+  for(let k=0;k<14;k++){
+    const x=-15+r()*30,y=-3-r()*7,col=look.blooms[Math.floor(r()*4)];
+    if(k%3===0)glow(c,x,y,4,look.turf[3]+'55');
+    box(c,x,y,1+Math.floor(r()*2),1,col);
+  }
+  glow(c,0,0,9,look.blooms[1]+'66');box(c,-2,-1,5,3,look.blooms[1]);box(c,-1,0,3,1,'#ffffff');
+  return {img:c.canvas,ox:32,top:86};
+}
 function makeIsland(p,seed,viewW,look=zones[0]){
   const r=random(499+seed*4351);
+  if(p.wave==='firefly')return ring(p,r,look);
+  if(p.wave==='swing')return branch(p,r,look);
+  // The lake and the paths of Gravity Shift are painted by the game itself.
+  if(p.wave==='ice'||p.wave==='gravity'){const c=sheet(1,1);return {img:c.canvas,ox:0,top:0}}
   const half=Math.round(p.w*.5),tl=p.thorn?.[0]||0,tr=p.thorn?.[1]||0;
   const L=p.start?Math.max(half,Math.ceil(viewW*.38)):half+tl, R=half+tr, gl=p.start?L:half;
   const w=R+L,top=p.start?112:48,ox=L+7;
@@ -1560,6 +1967,46 @@ function fx(id,index=0,chain=0,cue=null){
       pluck(E,notes[1]+12,.026,at,.4,.4);
       glint(E,notes[3]+24,.016,at+sub,.8);
       break;
+    case 'ring':
+      // Through a ring: a breath of air and a glint on the beat.
+      hush(E,.016,.12,0,2200,0,at,.02);
+      glint(E,notes[(chain%3)+2]+24,.018,at,.5);
+      break;
+    case 'hop':
+      // Runners on ice: a short bright tick, then the thump of the landing.
+      hush(E,.02,.03,0,4200,0,at);
+      tone({bus:E,type:'sine',f:110,end:60,gain:.05,life:.08,at,attack:.002,glide:.5});
+      break;
+    case 'flip':
+      // Gravity turned over: a swell that falls, and the feet on the far side.
+      hush(E,.02,.18,0,1200,200,at,.04);
+      tone({bus:E,type:'sine',f:96,end:46,gain:.06,life:.1,at,attack:.002,glide:.5});
+      break;
+    case 'fling':
+      // Let go of the branch: a rising rush of air.
+      hush(E,.024,.22,0,1800,300,at,.03);
+      pluck(E,notes[3]+12,.022,at,.3,.4);
+      break;
+    case 'thunder':
+      // Lightning: a crack, then the rumble under the storm.
+      hush(E,.03,.07,0,1600,0,at,.001);
+      hush(E,.06,.9,.02,0,360,at,.03);
+      break;
+    case 'creak':
+      // An old branch complaining under the weight.
+      tone({bus:E,type:'triangle',f:170,end:120,gain:.026,life:.28,at,attack:.02,cutoff:1400,glide:.9});
+      hush(E,.01,.2,0,600,2400,at,.02);
+      break;
+    case 'snap':
+      // The branch gives way.
+      hush(E,.035,.06,0,900,0,at,.001);
+      tone({bus:E,type:'square',f:240,end:80,gain:.03,life:.14,at,attack:.002,cutoff:1800,glide:.4});
+      break;
+    case 'bounce':
+      // A spring: a plucked note that bends up.
+      tone({bus:E,type:'triangle',f:hz(notes[0]+12)*.84,end:hz(notes[0]+12),gain:.03,life:.16,at,attack:.003,cutoff:2600,glide:.4});
+      hush(E,.012,.05,0,3000,0,at);
+      break;
   }
 }
 // Each chord's chime colours: a chain climbs the chord's upper tones.
@@ -1629,7 +2076,10 @@ const {backing,chordOf,tone,pluck,hush,hz,setEcho} = bundle_ui;
 // 260-880, lead 520-1760, glints above, hats at the top and quiet.
 const AHEAD=.22;
 const tempoOf=land=>Math.min(144,108+5*land);
-let step=60/108/2,next=0,count=0,land=0,chain=0,near=0,resting=false,awake=false;
+let step=60/108/2,next=0,count=0,land=0,chain=0,near=0,resting=false,awake=false,wave='jump';
+// Each wave colours the movement of its land: lighter drums in the air, glints on the ice,
+// a pounding floor for gravity, a thin, held breath where islands vanish.
+const moods={firefly:{drum:1,spark:true},ice:{drum:3,spark:true},swing:{drum:4},gravity:{drum:6,pound:true},bounce:{drum:7},vanish:{drum:0,thin:true},shadow:{drum:6,pound:true}};
 // Chord-tone figures for the plucks. 5 and up are an octave higher, -1 rests.
 const figures=[
   [0,-1,2,4,1,-1,3,2],
@@ -1726,7 +2176,7 @@ function spark(tones,n,t,v){
 }
 function sound(t){
   const {bus}=backing();
-  const bar=Math.floor(count/8),k=count%8,tones=chordOf(bar),m=movementAt(land);
+  const bar=Math.floor(count/8),k=count%8,tones=chordOf(bar),m={...movementAt(land),...(moods[wave]||{})};
   const figure=figures[m.pluck];
   const accent=k===0?1.2:k%2?.8:1;
   // As the dusk closes in the melody thins out and the drums take over.
@@ -1738,16 +2188,16 @@ function sound(t){
   }
   if(figure[k]>=0)pluck(bus,tones[figure[k]%5]+12*(1+Math.floor(figure[k]/5)),.03*accent,t,.34,.35);
   bassNote(tones,basses[m.bass][k],t,.13);
-  if(m.tune>=0)lead(tunes[m.tune][count%16],t,.016*calm);
+  if(m.tune>=0&&!m.thin)lead(tunes[m.tune][count%16],t,.016*calm);
   // The drums keep the grid. The dusk closing in adds a heartbeat on every beat,
   // then on every step, whatever the land.
   const beat=drums[m.drum][k];
-  const pound=near>.75?k%2===0:near>.45?k%4===0:false;
+  const pound=near>.75?k%2===0:near>.45||m.pound?k%4===0:false;
   if(beat.includes('k')||pound)kick(t,(k===0?.15:.12)*(1+.4*near));
   if(beat.includes('h')||beat.includes('o'))hat(t,beat.includes('o')?.012:.01,beat.includes('o'));
   if(beat.includes('s'))snare(t,.03);
   // A chain of center landings adds an answering voice.
-  if(chain>0)spark(tones,sparks[bar%sparks.length][k],t,chain>=3?.013:.009);
+  if(chain>0||m.spark)spark(tones,sparks[bar%sparks.length][k],t,chain>=3?.013:.009);
 }
 // Called every frame. Schedules a little ahead on the audio clock, and only
 // changes tempo on a bar line.
@@ -1772,14 +2222,17 @@ function touchdown(island,perfect){
 function settle(){resting=true;chain=0}
 // How close the dusk is, from 0 to 1.
 function menace(level){near=level}
-function overture(){land=0;chain=0;count=0;resting=false;near=0;awake=false}
+function overture(){land=0;chain=0;count=0;resting=false;near=0;awake=false;wave='jump'}
+// The wave the run is in, for its colour.
+function mood(id){wave=id}
 
-return {tempoOf,chordNow,gridAt,groove,takeoff,touchdown,settle,menace,overture};
+return {tempoOf,chordNow,gridAt,groove,takeoff,touchdown,settle,menace,overture,mood};
 })();
 const bundle_courses=(()=>{
 const {clamp,random} = bundle_paint;
 const {newRun} = bundle_run;
 const {launch,pace,GRAVITY} = bundle_physics;
+const {waveOf,segment,waveIsland} = bundle_waves;
 
 function today(){return new Date().toISOString().slice(0,10)}
 function perfectRadius(p){
@@ -1825,7 +2278,21 @@ function cracksAt(i,seed,prev,thorn){
   const chance=i<41?(prev.crumble?0:.2):i<81?(prev.crumble?.5:.3):(prev.crumble?.55:.35);
   return i===16||r()<chance;
 }
-function endlessIsland(i,seed,prev,r){
+// Waves are on unless the page says otherwise (the tests turn them off).
+const defaultWaves=()=>{try{return globalThis.duskbound?.waves!==false}catch{return true}};
+function endlessIsland(i,seed,prev,r,waves){
+  if(waves){
+    const w=waveOf(i);
+    if(segment(w))return waveIsland(w,i,prev,r);
+    const p=plainIsland(i,seed,prev,r);
+    p.wave=w.id;p.tier=w.tier;
+    // Islands you cannot see, or land on by yourself, carry no thorns or cracks.
+    if(w.id==='bounce'||w.id==='vanish'){p.thorn=null;p.crumble=false}
+    return p;
+  }
+  return plainIsland(i,seed,prev,r);
+}
+function plainIsland(i,seed,prev,r){
   const slot=(i-1)%5,bar=Math.floor((i-1)/5);
   const lesson=opener[i-1];
   const difficulty=1-Math.exp(-i/55);
@@ -1870,10 +2337,10 @@ function dailyThorns(i,seed,w){
 }
 // Positions are deterministic inside a course. Each gap is independently seeded.
 // Moving targets never have to be chased on both axes at once.
-function nextIsland(i,seed,prev,daily){
+function nextIsland(i,seed,prev,daily,waves=false){
   const r=random((seed^Math.imul(i,13378333))>>>0);
   for(let j=0;j<5;j++)r();
-  if(!daily)return endlessIsland(i,seed,prev,r);
+  if(!daily)return endlessIsland(i,seed,prev,r,waves);
   const tier=Math.min(6,1+Math.floor(i*.56));
   const end=i===10;
   const width=end?60:Math.round(49-tier*2.85+r()*7);
@@ -1884,11 +2351,12 @@ function nextIsland(i,seed,prev,daily){
   return {x:prev.x+dx,y:clamp(prev.y+dy,-43,23),w:width,star:-1,axis,
     amp:8+Math.floor(tier*.6),freq:1.55+tier*.18+r()*.28,phase:r()*6.283,end,thorn:dailyThorns(i,seed,width)};
 }
-function course(mode,day=today()){
+function course(mode,day=today(),waves=defaultWaves()){
   const daily=mode==='daily',s=newRun(daily?5:0);
   s.kind=mode;s.day=day;s.seed=daily?Number(day.split('-').join('')):43841;
+  s.waves=!daily&&!!waves;
   s.ps=[s.ps[0]];s.base=0;
-  for(let i=1;i<=10;i++)s.ps.push(nextIsland(i,s.seed,s.ps[i-1],daily));
+  for(let i=1;i<=10;i++)s.ps.push(nextIsland(i,s.seed,s.ps[i-1],daily,s.waves));
   // Endless is a chase: the dusk starts with a full bank and never stops draining.
   if(!daily){const {grace}=pace(0);s.dusk={bank:grace,max:grace}}
   // Every daily has at least one thorned island.
@@ -1901,7 +2369,7 @@ function extend(s){
   for(const k in s.gone)if(Number(k)<s.base)delete s.gone[k];
   s.level=Math.min(11,Math.floor(s.visited/8));
   while(s.ps.length<=s.i+8){
-    s.ps.push(nextIsland(s.base+s.ps.length,s.seed,s.ps[s.ps.length-1],false));
+    s.ps.push(nextIsland(s.base+s.ps.length,s.seed,s.ps[s.ps.length-1],false,s.waves));
   }
 }
 const scarves=[
@@ -2683,12 +3151,13 @@ const {charm,panorama} = bundle_ornaments;
 const {tasks,fresh,stars,record,atlas,constellation} = bundle_book;
 const {showHud,gainTag,resultBanner} = bundle_hudpaint;
 const {levels,position,launch,impact,sample,thorned,hold} = bundle_physics;
-const {newRun,charge,energy,release,advance,player,push,scarf} = bundle_run;
+const {newRun,charge,energy,release,advance,player,push} = bundle_run;
+const {nextWave,waveFocus,hopLength,REACH,FLIP} = bundle_waves;
 const {clamp,box,glow,line,oval,sparkle,sheet} = bundle_paint;
 const {scenery} = bundle_vista;
 const {makeIsland,star,flag,bunny,zoneOf,zones} = bundle_sprites;
 const {$,hud,icon,label,medal,word,unlock,fx,mix,mixScore,resonate,songSource,wind} = bundle_ui;
-const {groove,takeoff,touchdown,settle,overture,menace,gridAt} = bundle_score;
+const {groove,takeoff,touchdown,settle,overture,menace,gridAt,mood} = bundle_score;
 const {loadTrack,syncTrack,clearTrack} = bundle_track;
 const {course,extend,today,points,scarves,starTotal,perfectRadius} = bundle_courses;
 const {badge,aurora,skyFlare,guideLight,aimMark,ripple} = bundle_glow;
@@ -2742,12 +3211,13 @@ const challengeLink=(score,code='')=>{
     !embedded&&/^https?:$/.test(location.protocol)?location.origin+location.pathname+'#'+tag.replace('SEP','='):'';
 };
 const chaseValue=()=>byDistance?s.visited:s.score;
+const titleCase=n=>n.toLowerCase().replace(/(^|\s)\w/g,m=>m.toUpperCase());
 const unit=()=>byDistance?'islands':'pts';
 const toBeat=(goal,current,distance=false)=>distance?goal+1-current:10*Math.floor((goal-current)/10+1);
 const progress={
   book:fresh(today(),data.book),lights:valid(data.lights),bestScore:valid(data.bestScore),
   lifetime:valid(data.lifetime),endlessChain:valid(data.endlessChain),thorns:valid(data.thorns),
-  charms:valid(data.charms),cracks:valid(data.cracks),chased:valid(data.chased),pushes:valid(data.pushes),closeCalls:valid(data.closeCalls),lands:valid(data.lands,255),winds:valid(data.winds),glide:data.glide===true,
+  charms:valid(data.charms),cracks:valid(data.cracks),chased:valid(data.chased),pushes:valid(data.pushes),closeCalls:valid(data.closeCalls),lands:valid(data.lands,255),winds:valid(data.winds),bounces:valid(data.bounces),storms:valid(data.storms),
   bed:valid(data.bed??72,100),
   unlocked:valid(data.unlocked,11), cleared:valid(data.cleared,12),
   level:valid(data.level,valid(data.unlocked,11)),sound:data.sound!==false,
@@ -2845,7 +3315,7 @@ function reset(level,start=false,kind=''){
   s=kind?course(kind):newRun(level,progress.check[level]?levels[level].checkpoint:0);
   Object.assign(s,{chain:0,longest:0,exact:0,score:0,full:s.i===0,rewardUntil:0,
     factor:1,plus:0,lights:0,best:kind==='daily'?bestDaily():progress.bestScore,light:0,gotCrown:false,precise:false,menace:0,fog:0,pan:0,pushed:-9,warned:false,
-    closeCalls:0,close:false,log:[],flash:-9,passedFar:false,lanternOut:-9,tape:[]});
+    closeCalls:0,close:false,log:[],flash:-9,passedFar:false,lanternOut:-9,tape:[],banner:null,trail:[],wavesSeen:[],timing:'',bolt:-9,boltX:0,boltDir:1});
   s.initialBest=s.best;s.initialFar=progress.endless;
   if(kind==='endless'){
     recordMark=label('FAR '+s.initialFar);rivalMark=rivalTape?label('RIVAL'):null;
@@ -2893,7 +3363,9 @@ function reward(){
 function scoreLanding(type,pos){
   const p=s.ps[s.i];
   const previous=scarves.map(a=>a.have(progress)),had=s.chain;
-  s.precise=s.land.forward&&!s.land.rescued&&Math.abs(s.land.diff)<=perfectRadius(p);
+  s.precise=s.land.perfect!==undefined?!!s.land.perfect&&s.land.forward:s.land.forward&&!s.land.rescued&&Math.abs(s.land.diff)<=perfectRadius(p);
+  // A vanished island comes back in a shower of stars when the feet find it.
+  if(p.wave==='vanish'&&s.land.forward&&!p.lit){p.lit=true;burst(pos.x,pos.y-8,['#fff8cd','#ffd36b','#ffffff','#f0a0ff'],30,1.5)}
   if(p.crumble&&s.land.forward)play('crack');
   // Every landing buys time against the dusk. A perfect one buys much more.
   const bankBefore=s.dusk?s.dusk.bank:9;
@@ -2913,7 +3385,9 @@ function scoreLanding(type,pos){
   }
   if(s.kind==='endless'&&s.land.forward){
     s.log.push({i:s.visited,perfect:s.precise,close:s.close});
-    const j=s.tape[s.tape.length-1];if(j&&j.to<0){j.to=s.visited;j.diff=s.land.diff}
+    const j=s.tape[s.tape.length-1];
+    if(s.land.wave||s.land.exit)s.tape.push({t:s.t,q:0,to:s.visited,diff:s.land.diff});
+    else if(j&&j.to<0){j.to=s.visited;j.diff=s.land.diff}
   }
   if(s.precise){
     s.chain++;s.longest=Math.max(s.longest,s.chain);s.exact++;
@@ -2949,6 +3423,8 @@ function scoreLanding(type,pos){
     // Riding the edge pays: a close call doubles the landing. So does a second wind, for five islands.
     if(s.close)s.plus*=2;
     if(s.windfall&&s.visited<=s.windfall)s.plus*=2;
+    // Clearing a wave pays on the island where it ends.
+    if(p.wave==='land'&&s.waves)s.plus+=40+10*(p.tier||0);
     s.before=s.score;
     s.score+=s.plus;
     s.pop=gainTag(s.plus,s.factor,s.chain,reduce);
@@ -2976,7 +3452,12 @@ function scoreLanding(type,pos){
         // Each land reached for the first time lights a lantern in the Modes book.
         const bit=1<<(Math.floor(s.visited/10)%8),fresh=!(progress.lands&bit);
         progress.lands|=bit;
-        message('Island '+s.visited+'  ·  '+zoneOf(s.visited).name+(fresh?'  ·  Lantern lit':''),fresh?1.9:1.6);
+        if(s.waves){
+          // A new land is a new wave: its name across the sky, and one line on how to move.
+          const w=nextWave(s);
+          s.banner={tag:label(w.name),at:s.t,name:w.name};s.wavesSeen.push(w.name);mood(w.id);
+          message(w.tip,3);
+        }else message('Island '+s.visited+'  ·  '+zoneOf(s.visited).name+(fresh?'  ·  Lantern lit':''),fresh?1.9:1.6);
       }
       if(s.before<=s.initialBest&&s.score>s.initialBest&&s.initialBest){
         message('New best  ·  '+s.score+' pts',1.45);play('flag');
@@ -3043,6 +3524,18 @@ function event(type,pos){
     if(!s.i&&s.falls<3)$('hint').style.opacity=1;
     $('quick').hidden=!!s.i;return;
   }
+  if(type==='thunder'){play('thunder');s.bolt=s.t;s.boltX=pos.x+(s.wave?.gust?.dir<0?70:120);s.boltDir=s.wave?.gust?.dir||1;if(progress.storms<2){progress.storms++;persist();message('Lightning  ·  The gusts push you',1.4)}return}
+  if(type==='creak'){play('creak');return}
+  if(type==='bounce'){
+    play('bounce');$('hint').style.opacity=0;$('quick').hidden=true;
+    if(s.kind==='endless')s.tape.push({t:s.t,q:s.flight.power,to:-1,diff:0});
+    if(s.timing==='perfect'){message('Perfect bounce!',.7);burst(pos.x,pos.y-3,['#fff5c3','#ffdd67','#ffffff'],18,1.3)}
+    else{
+      burst(pos.x,pos.y,['#f57d9f','#ffca8d'],7,.62);
+      if(s.timing==='late'&&s.bounced>1&&progress.bounces<4){progress.bounces++;message('Tap as you land',1)}
+    }
+    return;
+  }
   if(type==='offer'){
     // Caught, but not yet taken: the night holds the rabbit for a moment.
     message('Hold to run for it!',1.6);play('grab');
@@ -3064,6 +3557,7 @@ function event(type,pos){
     if(s.kind){
       const next=s.ps[s.i+1],f=s.flight,back=!!f?.hit&&f.hit.index===s.i;
       if(s.caught)s.miss='Caught';
+      else if(s.wave?.dead&&s.waveMiss)s.miss=s.waveMiss;
       else if(s.spiked)s.miss='Spiked';
       else if(s.crumbled)s.miss='Crumbled';
       else if(f&&!back){
@@ -3074,7 +3568,14 @@ function event(type,pos){
       if(s.kind==='endless'){
         const short=s.spiked?s.spiked<0:s.miss==='Too short';
         ghost=f&&!back?{at:s.visited,q:f.power,short}:null;
-        s.hint=s.caught?(s.blindFailed?'Only perfect landings break out of the dark.':'The dusk caught you. Center landings push it back.'):
+        const ahead=s.ps[s.i+1]?.wave;
+        s.hint=s.caught?(s.blindFailed?'Only perfect landings break out of the dark.':s.wave?.id==='swing'?'The dusk caught you hanging. Let go as you swing up.':s.wave?'The dusk caught you. Keep moving through the wave.':'The dusk caught you. Center landings push it back.'):
+          s.wave?.dead?(s.wave.tier>=1?{firefly:'Lightning gusts shove you up or down. Steady yourself after each flash.',ice:'Hop just before the crack. The shadow cannot catch you on the ice.',
+            gravity:'The glows wink out as you near them. Flip where you saw them.',swing:'Old branches creak, then give way. Let go before they do.'}:
+            {firefly:'Fly through the middle of each ring. Hold to rise, let go to sink.',ice:'Hop just before the crack. The glow shows where to land.',
+            gravity:'Flip just before the gap. The glow shows where to land.',swing:'Hold to catch the glowing branch, and let go as you swing up.'})[s.wave.id]:
+          ahead==='bounce'?'Tap the moment you land to keep your bounce.':
+          ahead==='vanish'&&!s.spiked&&!s.crumbled?'Islands fade fast. Jump as soon as you see them.':
           s.spiked?(short?'Thorns on the near edge. Hold a little longer.':'Thorns on the far edge. Ease off the power.'):
           s.crumbled?'Cracked rock falls soon after you land. Jump sooner.':
           s.miss==='Fell'?'The rock behind you was already falling.':
@@ -3087,7 +3588,7 @@ function event(type,pos){
   scoreLanding(type,pos);
   if(newStar)burst(pos.x,pos.y-17,['#fff8cd','#ffcc47','#ffab38'],22,1.3);
   if(type==='win')burst(pos.x,pos.y-15,['#ffbe79','#ff7a9d','#fff3c1'],57,1.8);
-  play(type==='gem'&&!newStar?'land':type);
+  play(s.land?.sound||(type==='gem'&&!newStar?'land':type));
   burst(pos.x+s.land.diff,pos.y-1,['#ffb580','#ff88ad','#fff0c9'],9,.77);
 }
 function step(now){
@@ -3115,7 +3616,9 @@ function step(now){
   s.light+=((s.chain>=3?1:0)-s.light)*(1-Math.exp(-dt*4));
   if(s.rewardUntil&&s.t>s.rewardUntil){s.rewardUntil=0;$('reward').hidden=true}
   // A press held just before touchdown starts charging as soon as the feet land.
-  if(input!==null&&s.mode==='ground'&&s.charge===null)charge(s);
+  if(input!==null&&s.mode==='ground'&&s.charge===null)charge(s,false);
+  // A finger already down when a wave begins by itself is a hold.
+  if(input!==null&&s.mode==='wave'&&s.wave?.fresh)charge(s);
   if(s.t>notice&&notice){invalidate();notice=0;$('message').classList.remove('show')}
   // Track the destination smoothly, without tracking the vertical jump arc.
   const f=s.flight;
@@ -3126,9 +3629,20 @@ function step(now){
     const target=f.hit?position(s.ps[f.hit.index],f.t+f.hit.dt):{x:f.x+f.vx*.8,y:f.y};
     dest={x:f.x+(target.x-f.x)*amt,y:f.y+(target.y-f.y)*amt};
   }
+  if(s.wave&&(s.mode==='wave'||s.wave.dead)){
+    // In a wave the camera rides a little ahead of the rabbit.
+    const w=s.wave.dead?player(s):waveFocus(s);
+    dest={x:w.x+W*.05,y:s.wave.dead?camY:w.y};
+  }
   if(s.mode==='return'){
     dest=position(s.ps[s.save],s.t);
     if(reduce){camX=dest.x;camY=dest.y}
+  }
+  // The shadow remembers where the rabbit has been.
+  if(s.kind==='endless'&&s.waves){
+    const pos=player(s);
+    s.trail.push({t:s.t,x:pos.x,y:pos.y,fly:!!s.flight||s.mode==='wave',q:energy(s)});
+    if(s.trail.length>720)s.trail.splice(0,120);
   }
   const alpha=1-Math.exp(-dt*(s.mode==='return'?16:22));
   camX+=(dest.x-camX)*alpha;camY+=(dest.y-camY)*alpha;
@@ -3144,7 +3658,8 @@ function guide(pos,q,ghost){
   const good=center&&!deadly;
   const precise=good&&Math.abs(position(center,s.t+dt).x-hit.x)<=perfectRadius(center);
   // Teach the arc, then let timing and the moving island take over.
-  const fade=s.kind==='endless'?clamp((s.visited-8)/31,0,1):0;
+  let fade=s.kind==='endless'?clamp((s.visited-8)/31,0,1):0;
+  if(s.ps[s.i+1]?.wave==='vanish')fade=1;
   for(let i=1;i<n;i++){
     if(i/n>1-.58*fade)break;
     const d=dt*i/n;
@@ -3281,6 +3796,7 @@ function rivalPose(t){
   if(k<0)return stand(0,0);
   const j=tape[k],idx=j.from-base;
   if(idx<0||idx>=s.ps.length)return null;
+  if(j.q===0||['firefly','ice','gravity','swing'].includes(s.ps[idx].wave))return null;
   const level=Math.min(11,Math.floor(j.from/8)),d=t-j.t;
   const start=position(s.ps[idx],j.t),{vx,vy,g}=launch(j.q,level);
   const a=idx+1<s.ps.length?impact(level,idx,j.t,j.q,s.ps):null;
@@ -3347,6 +3863,231 @@ function recap(){
   cv.canvas.className='pixel';cv.canvas.style.width=w+'px';cv.canvas.style.height=h+'px';
   wrap.append(cv.canvas);return wrap;
 }
+// The frozen lake: ice from the island's edge to the land island, broken by
+// cracks of dark water, with a glow where each hop should land. The ice the
+// rabbit has crossed breaks up behind it.
+function paintLake(t,xo){
+  let first=-1,last=-1;
+  for(let i=0;i<s.ps.length;i++){
+    const p=s.ps[i];
+    if(p.wave==='ice'||(p.wave==='land'&&p.after==='ice')){if(first<0)first=i;last=i}
+  }
+  if(first<0)return;
+  const lake=s.ps[first].lake,look=zoneOf(s.base+first);
+  const before=s.ps[first-1],start=position(s.ps[first],t).x;
+  const x0=before&&before.wave!=='ice'?position(before,t).x+before.w/2+1:start-160;
+  const endP=s.ps[last],endAt=position(endP,t);
+  const x1=endP.wave==='land'?endAt.x-endP.w/2-endP.crack:endAt.x+80;
+  if(x1+xo<-10||x0+xo>W+10)return;
+  const pos=s.wave?.id==='ice'?player(s).x:-1e9;
+  // Water under everything.
+  const g=c.createLinearGradient(0,lake+2,0,lake+34);
+  g.addColorStop(0,'#19204a');g.addColorStop(1,'#0c0c2800');
+  box(c,x0,lake+2,x1-x0,32,g);
+  if(!reduce)for(let k=0;k<(x1-x0)/14;k++){
+    const wx=x0+k*14+Math.sin(t*1.3+k)*4,wy=lake+8+(k*7)%14;
+    c.globalAlpha=.35+.3*Math.sin(t*2.1+k*1.7);box(c,wx,wy,5,1,'#5b6fd6');
+  }
+  c.globalAlpha=1;
+  const ice=(a,b)=>{
+    if(b<=a)return;
+    const broken=Math.min(b,pos-26);
+    if(broken>a){
+      // Behind the rabbit the sheet splits into tilting floes.
+      for(let x=a;x<broken;x+=9){
+        const w=Math.min(9,broken-x),k=Math.floor(x/9),sink=reduce?2:Math.min(6,Math.max(0,(pos-26-x)/40))*(1+(k%3))*.6;
+        box(c,x,lake-1+sink,w-1,3,'#9fc7e8');box(c,x,lake-1+sink,w-1,1,'#dff6ff');box(c,x+w-2,lake-1+sink,1,3,'#3f5c9c');
+      }
+    }
+    const from=Math.max(a,broken);
+    if(from<b){
+      box(c,from,lake+2,b-from,3,'#4a6fa8');box(c,from,lake+1,b-from,1,'#8fc3e8');box(c,from,lake-1,b-from,2,'#c9ecff');box(c,from,lake-1,b-from,1,'#ffffff');
+      for(let x=from+3;x<b-2;x+=11){box(c,x+(x*7)%5,lake,1,1,'#f0fbff');if((x/11|0)%3===0)box(c,x,lake+2,3,1,'#b8e4ff')}
+    }
+    // The edges of the ice catch the light.
+    box(c,b-1,lake-1,1,3,'#ffffff');box(c,a,lake-1,1,3,'#e4f7ff');
+  };
+  const water=(a,b)=>{if(b>a){box(c,a,lake-1,b-a,6,'#0f1538');if(!reduce){c.globalAlpha=.5+.4*Math.sin(t*5+a);box(c,a+2,lake+1,b-a-4,1,'#4a62c9');c.globalAlpha=1}}};
+  let from=x0;
+  for(let i=first;i<=last;i++){
+    const p=s.ps[i],at=position(p,t);
+    const edge=p.wave==='land'?at.x-p.w/2:at.x-6,crackAt=edge-p.crack;
+    ice(from,crackAt);water(crackAt,edge);
+    if(p.wave==='land')break;
+    // The glow: where the hop should land.
+    glow(c,at.x,lake-1,i===s.i+1?9:6,look.blooms[0]+(i===s.i+1?'55':'30'));
+    from=edge;
+  }
+  if(s.ps[last].wave!=='land')ice(from,x1);
+  // A rabbit hopping on the lake shows where this hop will land.
+  const v=s.wave;
+  if(v&&v.id==='ice'&&v.ground===null&&!v.dead&&!v.air){
+    // Where a hop taken now would land.
+    const lx=v.x+hopLength(v);
+    c.globalAlpha=.6;sparkle(c,lx,lake-3,1,'#fff6c4');c.globalAlpha=1;
+  }
+}
+// Gravity Shift: a floor and a ceiling of rock running the length of the land,
+// each broken by gaps across from the other's glow.
+function paintRails(t,xo){
+  let first=-1,last=-1;
+  for(let i=0;i<s.ps.length;i++){
+    const p=s.ps[i];
+    if(p.wave==='gravity'||(p.wave==='land'&&p.after==='gravity')){if(first<0)first=i;last=i}
+  }
+  if(first<0)return;
+  const floor=s.ps[first].floor,ceil=floor-66,look=zoneOf(s.base+first);
+  const before=s.ps[first-1],start=position(s.ps[first],t).x;
+  const x0=before&&before.wave!=='gravity'?position(before,t).x+before.w/2:start-150;
+  const endP=s.ps[last],endAt=position(endP,t);
+  const x1=endP.wave==='land'?endAt.x-endP.w/2:endAt.x+70;
+  if(x1+xo<-10||x0+xo>W+10)return;
+  const holes={1:[],'-1':[]};
+  for(let i=first;i<=last;i++){const p=s.ps[i],at=position(p,t);holes[-p.side].push([at.x-10,at.x-10+p.hole])}
+  const rail=(side,a,b)=>{
+    if(b-a<2)return;
+    const y=side>0?floor:ceil;
+    // Rock, with the land's turf on the face the rabbit runs on.
+    if(side>0){
+      box(c,a,y+1,b-a,14,'#1b1030');box(c,a,y+4,b-a,2,'#2d1a44');
+      box(c,a,y-1,b-a,2,look.turf[2]);box(c,a,y-1,b-a,1,look.turf[4]);
+      for(let x=a+2;x<b-2;x+=7){if((x/7|0)%2)box(c,x,y-2,1,1,look.blooms[(x/7|0)%4]);box(c,x+3,y+8+(x*3)%5,1,2,'#3a2550')}
+    }else{
+      box(c,a,y-14,b-a,14,'#1b1030');box(c,a,y-6,b-a,2,'#2d1a44');
+      box(c,a,y-1,b-a,2,look.turf[2]);box(c,a,y,b-a,1,look.turf[4]);
+      for(let x=a+3;x<b-2;x+=9){const len=2+(x*5)%4;box(c,x,y+1,1,len,'#4a2e55');box(c,x,y+len,1,1,look.blooms[(x/9|0)%4])}
+    }
+    box(c,a,y-1,1,2,'#6c4d86');box(c,b-1,y-1,1,2,'#6c4d86');
+  };
+  for(const side of [1,-1]){
+    let from=side>0?x0:x0+12;
+    for(const [h0,h1] of holes[side].sort((u,v)=>u[0]-v[0])){rail(side,from,h0);from=h1}
+    rail(side,from,x1);
+  }
+  // The glow on the side to land on. In the second cycle it winks out as the rabbit nears it.
+  for(let i=first;i<=last;i++){
+    const p=s.ps[i],at=position(p,t);
+    if(p.wave==='land')continue;
+    if(p.tier>=1&&i>s.i&&s.wave&&!s.wave.dead){const a=clamp((at.x-s.wave.x-56)/50,0,1);if(a<=0)continue;c.globalAlpha=a}
+    glow(c,at.x,at.y,i===s.i+1?9:6,look.blooms[0]+(i===s.i+1?'55':'2a'));
+    c.globalAlpha=1;
+  }
+}
+// The rabbit inside a wave: flying with a firefly, sliding, hanging from the
+// scarf, running the ceiling, or falling.
+function paintWaveRabbit(v,pos,q,t,ambient,colors,land){
+  const pose=player(s),id=v.id;
+  if(pose.dead&&pose.sink)c.globalAlpha=clamp(1.3-(t-v.dead.t)*1.1,0,1);
+  if(id==='swing'&&v.rope&&!pose.dead){
+    // The scarf as a rope, and the arc where letting go flings forward and up.
+    const r=v.rope;
+    line(c,pos.x-6,pos.y-14,r.ax,r.ay,1,colors[0]);line(c,pos.x-5,pos.y-14,r.ax+1,r.ay,1,colors[2]);
+    if(!r.spent){
+      for(let d=20;d<=52;d+=4){
+        const a=d*Math.PI/180;c.globalAlpha=.55+.45*Math.sin(ambient*6-d*.2);
+        box(c,r.ax+r.len*Math.sin(a),r.ay+r.len*Math.cos(a),2,2,r.th*180/Math.PI>=20&&r.th*180/Math.PI<=52&&r.om>0?'#96ffdf':'#fff2ac');
+      }
+      c.globalAlpha=1;
+    }
+  }
+  if(id==='gravity'&&!pose.dead){
+    let sy=v.side;
+    if(v.transit){const u=clamp((t-v.transit.t0)/FLIP,0,1);sy=v.transit.from*Math.cos(Math.PI*u)}
+    if(Math.abs(sy)<.08)sy=sy<0?-.08:.08;
+    c.save();c.translate(Math.round(pos.x),Math.round(pos.y));c.scale(1,sy);
+    bunny(c,0,0,t,0,!!v.transit,v.transit?.6:0,v.transit?0:land,colors,s.chain>=3);
+    c.restore();
+    if(!reduce&&!v.transit)for(let k=0;k<3;k++){const d=(t*3+k/3)%1;c.globalAlpha=1-d;box(c,pos.x-10-d*12,pos.y-v.side*(1+d*3),1,1,'#ffd38a')}
+    c.globalAlpha=1;
+    return;
+  }
+  const flying=pose.flying||id==='firefly'||id==='swing';
+  bunny(c,pos.x,pos.y,t,0,flying&&!(pose.sink),clamp(-pos.v/325,-1,1),pose.sink?0:land,colors,s.chain>=3);
+  c.globalAlpha=1;
+  if(id==='firefly'&&!pose.dead){
+    // The firefly that carries the rabbit, wings beating above the ears.
+    const fx=pos.x+6+Math.sin(ambient*7)*2,fy=pos.y-31+Math.sin(ambient*11)*1.5;
+    glow(c,fx,fy,10+(v.hold?4:0),'#eaff9a66');
+    const beat=Math.sin(ambient*40)>0;
+    box(c,fx-3,fy-(beat?2:1),2,1,'#f3ffd0');box(c,fx+2,fy-(beat?2:1),2,1,'#f3ffd0');
+    box(c,fx-1,fy-1,3,3,'#b9ff6a');box(c,fx,fy,1,1,'#ffffff');
+    line(c,fx,fy+2,pos.x+2,pos.y-22,1,'#c8ff6a');
+    if(!reduce)for(let k=0;k<4;k++){const d=(ambient*2+k/4)%1;c.globalAlpha=1-d;box(c,fx-8-d*20,fy+Math.sin(d*7+k)*3,1,1,'#eaff9a')}
+    c.globalAlpha=1;
+  }
+  if(id==='ice'&&!pose.dead&&!v.air&&v.ground===null&&!reduce){
+    // Spray off the runners.
+    for(let k=0;k<4;k++){const d=(t*5+k/4)%1;c.globalAlpha=1-d;box(c,pos.x-8-d*14,pos.y-1-d*6*(k%2?1:.4),1,1,'#ffffff')}
+    c.globalAlpha=1;
+  }
+}
+// Shadow Chase: a dark rabbit replays the run as it was a few seconds ago.
+// The seconds are the dusk's bank, so it stands exactly as close as the night.
+function paintShadow(t){
+  const d=s.dusk;
+  if(!s.waves||!d||s.visited<3||!s.trail.length)return;
+  const w=nextWave(s);
+  if(w.id!=='shadow'&&!(w.tier>0&&(w.id==='jump'||w.id==='ice')))return;
+  // The shadow runs the trail behind the rabbit, in the open ground between the night's edge
+  // and the rabbit's heels: far when the bank is full, close when it is nearly spent, closer
+  // every cycle. The delay comes from the rabbit's recent pace, so a rabbit that hesitates
+  // feels it arrive.
+  const tr=s.trail,now=tr[tr.length-1];
+  let j=tr.length-1;while(j>0&&tr[j].t>s.t-1)j--;
+  const pace=Math.max(60,(now.x-tr[j].x)/Math.max(.2,now.t-tr[j].t));
+  const gap=Math.max(20,s.startX-14-s.fog*(s.startX-9));
+  const back=s.t-clamp(gap*(.6-.1*Math.min(2,w.tier))/pace,.12,.6);
+  let k=tr.length-1;
+  while(k>0&&tr[k].t>back)k--;
+  const a=tr[k],b=tr[Math.min(tr.length-1,k+1)],u=b.t>a.t?clamp((back-a.t)/(b.t-a.t),0,1):0;
+  const x=a.x+(b.x-a.x)*u,y=a.y+(b.y-a.y)*u;
+  const sheetC=shadowSheet??=sheet(48,30);
+  sheetC.clearRect(0,0,48,30);
+  bunny(sheetC,32,27,t,a.q,a.fly,0,0,['#1a1030','#120a24','#2a1a46'],false);
+  sheetC.globalCompositeOperation='source-in';box(sheetC,0,0,48,30,'#140b2e');sheetC.globalCompositeOperation='source-over';
+  c.globalAlpha=.86;c.drawImage(sheetC.canvas,Math.round(x-32),Math.round(y-27));c.globalAlpha=1;
+  // Eyes.
+  const blink=Math.sin(t*9)>.9?0:1;
+  glow(c,x+3,y-13,7,'#ff3b5c55');
+  box(c,x,y-14,2,blink,'#ff5c7a');box(c,x+6,y-14,1,blink,'#ff5c7a');
+  if(!reduce)for(let j=0;j<4;j++){const dd=(t*1.7+j/4)%1;c.globalAlpha=.6-dd*.6;box(c,x-6-dd*14,y-18+Math.sin(dd*6+j)*5,1,1,'#6b4de0')}
+  c.globalAlpha=1;
+}
+let shadowSheet=null;
+// Lightning in the second cycle's firefly flight: a flash, and a bolt that forks down the sky.
+function paintLightning(t){
+  const u=(t-s.bolt)/.34,fade=(1-u)*(1-u);
+  c.globalAlpha=(reduce?.18:.42)*fade;box(c,0,0,W,H,'#dfe9ff');c.globalAlpha=1;
+  if(reduce||u>.5)return;
+  const bx=Math.round(s.boltX-camX+s.startX),seed=Math.floor(s.bolt*97);
+  let x=bx,y=0;
+  c.globalAlpha=1-u*2;
+  for(let k=0;k<7;k++){
+    const nx=x+(((seed+k*31)%17)-8)*3,ny=y+H*.075;
+    line(c,x,y,nx,ny,3,'#ffffff');line(c,x+2,y,nx+2,ny,1,'#9fc2ff');
+    if(k===3){const fx=nx+(((seed+5)%2)?-1:1)*26;line(c,nx,ny,fx,ny+30,1,'#dfe9ff')}
+    x=nx;y=ny;
+  }
+  c.globalAlpha=1;
+}
+// The name of the wave across the sky as a land begins.
+function paintBanner(t){
+  const b=s.banner;
+  if(!b)return;
+  const u=t-b.at;
+  if(u>2.9){s.banner=null;return}
+  const a=u<.25?u/.25:u>2.3?clamp((2.9-u)/.6,0,1):1;
+  const scale=W>=400?2:W>=300?1.5:1;
+  const w=Math.round(b.tag.width*scale),h=Math.round(b.tag.height*scale);
+  const x=Math.round((W-w)/2),y=Math.round(H*(H>W?.27:.2))-h;
+  c.globalAlpha=a*.72;box(c,0,y-6,W,h+12,'#1a1133');
+  c.globalAlpha=a;box(c,x-8,y+h+4,w+16,1,'#ffbd67');box(c,x-8,y-4,w+16,1,'#ffbd67');
+  if(!reduce)c.translate(0,Math.round((1-a)*(u<.25?6:-4)));
+  c.drawImage(b.tag,x,y,w,h);
+  if(!reduce)c.setTransform(1,0,0,1,0,0);
+  for(const dir of [-1,1])sparkle(c,Math.round(W/2+dir*(w/2+14)),y+Math.round(h/2),2,'#ffe3a2');
+  c.globalAlpha=1;
+}
 function paint(){
   topLayer();
   const t=s.t,ambient=reduce?0:t;
@@ -3381,12 +4122,22 @@ function paint(){
   const xo=Math.round(startX-camX),yo=Math.round(baseY-camY);
   drift(s.kind==='endless'?zoneOf(s.visited).drift:'petals',ambient);
   c.globalAlpha=1;c.save();c.translate(xo,yo);
-  const base=s.base||0;
+  const base=s.base||0,ppos=player(s);
   let shakeX=0;
+  paintLake(t,xo);paintRails(t,xo);
   for(let i=0;i<s.ps.length;i++){
     const p=s.ps[i],at=position(p,t),sprite=islands[i];
     let {x,y}=at;
-    if(x+xo<-p.w||x+xo>W+p.w)continue;
+    const margin=Math.max(p.w,64);
+    if(x+xo<-margin||x+xo>W+margin)continue;
+    // Vanishing islands: seen for a moment after they come into view, then gone until the feet find them.
+    let vanish=1;
+    if(p.wave==='vanish'&&i>s.i&&!p.lit){
+      if(p.seen==null)p.seen=t;
+      const keep=p.tier?1.1:1.6,d=t-p.seen;
+      vanish=d<keep?1:clamp(1-(d-keep)/.4,0,1);
+      if(vanish<=0){c.globalAlpha=.35;box(c,Math.round(x),y-1,1,1,'#b7acd8');c.globalAlpha=1;continue}
+    }
     // Cracked rock shakes, sheds dust, then falls away.
     const fell=s.gone[base+i];
     let fade=1;
@@ -3395,6 +4146,12 @@ function paint(){
       if(d>1.3)continue;
       y+=Math.round(380*d*d);fade=clamp(1.5-d,0,1);
     }
+    // A branch that gave way: the tree drops out of the forest.
+    if(p.broken){
+      const d=t-p.broken;
+      if(d>1.2)continue;
+      y+=Math.round(420*d*d);fade=Math.min(fade,clamp(1.5-d*1.4,0,1));
+    }else if(p.wave==='swing'&&i===s.i+1&&s.wave?.rope?.creaked&&!reduce)x+=Math.round(Math.sin(t*48)*2);
     const cracked=s.cracked&&s.cracked.at===base+i?clamp((t-s.cracked.since)/hold(s.level),0,1):0;
     if(cracked&&!reduce){
       x+=Math.round(Math.sin(t*52)*cracked*cracked*2.6);
@@ -3402,9 +4159,26 @@ function paint(){
       if(s.mode==='ground'&&s.i===i)shakeX=x-at.x;
     }
     if(p.end)glow(c,x,y-13,32,'#ffcd7b97');
-    c.globalAlpha=fade;
+    c.globalAlpha=fade*vanish;
     c.drawImage(sprite.img,Math.round(x)-sprite.ox,Math.round(y)-sprite.top);
     c.globalAlpha=1;
+    if(p.wave==='bounce'&&vanish>0){
+      // Moonbounce: a disc of moonlight on the landing, flaring as the feet press it.
+      const pressing=i===s.i&&s.bounceAt>0?clamp(1-(s.bounceAt-t)/.3,0,1):0;
+      glow(c,x,y-1,p.w*.45+pressing*6,'#bdb7ff'+(pressing?'66':'2c'));
+      c.globalAlpha=.55+.45*pressing;box(c,Math.round(x-p.w*.35),y-2,Math.round(p.w*.7),1,'#e6e3ff');c.globalAlpha=1;
+    }
+    if(p.wave==='firefly'&&i===s.i+1){
+      // The next ring breathes.
+      const pulse=.5+.5*Math.sin(ambient*5);
+      glow(c,x,y,p.w/2+6+pulse*3,'#ffd27a'+(reduce?'30':['20','30','40','50'][Math.floor(pulse*3.99)]));
+    }
+    if(p.wave==='swing'&&i===s.i+1&&s.mode==='wave'&&!p.broken){
+      // The branch lights up when the scarf can reach it.
+      const near=Math.hypot(ppos.x-x,ppos.y-y)<=REACH&&ppos.y-y>=16&&ppos.x-x<=4;
+      if(near)glow(c,x,y,22,'#9dffb866');
+      if(near&&!reduce)for(let k=0;k<5;k++){const a=ambient*4+k*1.26;sparkle(c,x+Math.cos(a)*(12+k),y+Math.sin(a)*5,k%2?1:0,'#f3ffb0')}
+    }
     if(cracked){
       // The timer: a bar under the flowers that empties as the rock gives way.
       const w=Math.max(16,Math.round(p.w*.8)),bx=Math.round(x-w/2),by=y+5;
@@ -3416,7 +4190,8 @@ function paint(){
       if(s.crumbled&&s.i===i&&['return','lost'].includes(s.mode))bunny(c,x,y,t,0,false,0,1,scarves[progress.scarf].ink,false);
       continue;
     }
-    if(i===s.i+1)aimMark(c,x,y-1,Math.round(perfectRadius(p)),ambient,false);
+    const winked=p.wave==='gravity'&&p.tier>=1&&s.wave&&at.x-s.wave.x<56;
+    if(i===s.i+1&&!['firefly','swing'].includes(p.wave)&&vanish>.3&&!winked)aimMark(c,x,p.side<0?y+1:y-1,Math.round(perfectRadius(p)),ambient,false);
     if(s.kind==='endless'&&i>s.i)marker(s.base+i,x,y,ambient);
     if(p.flag)flag(c,x-13,y,ambient,s.save>=i);
     if(p.star>=0&&i>s.i)star(c,x,y-20,ambient+i,!!(progress.marks[s.level]&(1<<p.star)));
@@ -3425,7 +4200,7 @@ function paint(){
       box(c,x+Math.cos(j*3.7+ambient)*10,y-v,1,1,'#fff7bc');
     }
   }
-  const pos=player(s),q=energy(s),f=s.flight,gliding=s.mode==='glide';
+  const pos=player(s),q=energy(s),f=s.flight,gliding=s.mode==='glide',wv=s.wave&&(s.mode==='wave'||s.wave.dead)?s.wave:null;
   pos.x+=shakeX;
   if(s.spiked&&s.land?.spiked&&['return','lost'].includes(s.mode)){
     // The ouch. The rabbit sits on the thorns it hit, riding the island.
@@ -3449,7 +4224,7 @@ function paint(){
       }
     }
   }
-  if(!['return','lost','done'].includes(s.mode)||s.ps[s.i]?.end||s.caught){
+  if(!['return','lost','done'].includes(s.mode)||s.ps[s.i]?.end||s.caught||(wv&&wv.dead&&t-wv.dead.t<1.2)){
     const colors=scarves[progress.scarf].ink;
     if(!reduce&&s.precise&&s.land)ripple(c,pos.x,pos.y,t-s.land.time);
     if(s.chain>=3)guideLight(c,pos.x,pos.y,ambient,s.chain,colors,reduce);
@@ -3477,15 +4252,11 @@ function paint(){
       glow(c,cx,cy,7,'#ffe08a66');sparkle(c,cx,cy,Math.sin(a*2)>0?2:1,'#ffe9a2','#ffffff');
     }
     const land=s.land?clamp(1-(t-s.land.time)*7,0,1):0;
-    if(f?.open&&!reduce){
-      // The open scarf streams behind the rabbit and sheds a little light.
-      const ink=scarves[progress.scarf].ink;
-      for(let k=0;k<9;k++)box(c,Math.round(pos.x-9-k*3),Math.round(pos.y-15+Math.sin(t*13+k*.8)*(1+k*.35)),3,2,k%3===2?ink[2]:ink[0]);
-      glow(c,pos.x,pos.y-8,16,'#fff2c655');
-    }
     const ghostPose=rivalPose(t);
     if(ghostPose){c.globalAlpha=.48;bunny(c,ghostPose.x,ghostPose.y,t,ghostPose.q,ghostPose.flying,clamp(-ghostPose.v/325,-1,1),0,rivalInk,false);c.globalAlpha=1}
-    bunny(c,pos.x,pos.y,t,q,!!f||gliding,clamp(-pos.v/325,-1,1),land,colors,s.chain>=3);
+    paintShadow(t);
+    if(wv)paintWaveRabbit(wv,pos,q,t,ambient,colors,land);
+    else bunny(c,pos.x,pos.y,t,q,!!f||gliding,clamp(-pos.v/325,-1,1),land,colors,s.chain>=3);
   }
   if(s.pop&&s.rewardUntil&&s.mode==='ground'){
     const d=t-s.popTime;
@@ -3503,7 +4274,9 @@ function paint(){
     if(a.kind)sparkle(c,x,y,1,a.color);else box(c,x,y,1.6,1.4,a.color);
   }
   c.restore();
+  paintBanner(t);
   if(t-s.flash<.3&&!reduce){const u=1-(t-s.flash)/.3;c.globalAlpha=.5*u*u;box(c,0,0,W,H,'#fff6dc');c.globalAlpha=1}
+  if(t-s.bolt<.34)paintLightning(t);
   nightfall(t);
   if(s.blind||s.mode==='caught')blindfold(t,xo,yo,ambient);
   if(s.fog>.02){
@@ -3530,11 +4303,7 @@ function press(id){
   const nearReset=s.mode==='return'&&s.t-s.missed>.22;
   const nearGlide=s.mode==='glide'&&s.glide.t+s.glide.dur-s.t<.21;
   const wasCaught=s.mode==='caught';
-  if(!nearLanding&&!nearReset&&!nearGlide&&!charge(s)){
-    // In the air, a hold opens the scarf (when the lab toggle is on).
-    if(progress.glide&&s.mode==='flight'&&scarf(s,true)){moved=true;input=id;invalidate();return}
-    return;
-  }
+  if(!nearLanding&&!nearReset&&!nearGlide&&!charge(s))return;
   if(wasCaught&&s.blind){
     message('Two perfect landings to break free',1.8);play('save');
     burst(player(s).x,player(s).y-8,['#b8a9ff','#fff6c4','#ffffff'],22,1.4);
@@ -3545,7 +4314,6 @@ function press(id){
 function lift(id){
   if(input!==id||panel)return;
   step(performance.now());input=null;
-  if(s.flight?.open){scarf(s,false);invalidate();return}
   // iPhone only lets sound start when a touch ends, so ask again here.
   if(progress.sound){unlock();syncMix()}
   const shot=energy(s);
@@ -3601,7 +4369,7 @@ function openPanel(kind){
     const b=document.createElement('button');
     if(!menu.firstChild)b.className='primary';
     b.textContent=name;b.onclick=click;
-    const sprite={'Endless':'endless','Levels':'levels','Choose level':'levels','Next level':'resume','Play again':'retry','Daily run':'daily','Beat a score':'rival','Back':'back','Resume':'resume','Try again':'retry','Try a scarf':'scarf','Restart run':'retry','Restart level':'retry','Modes':'modes','Scarves':'scarf','Starbook':'goals','Challenge a friend':'share','Choose music':'music','Change music':'music','Done':'back','Start run':'resume','Scarf glide':'scarf'}[name];
+    const sprite={'Endless':'endless','Levels':'levels','Choose level':'levels','Next level':'resume','Play again':'retry','Daily run':'daily','Beat a score':'rival','Back':'back','Resume':'resume','Try again':'retry','Try a scarf':'scarf','Restart run':'retry','Restart level':'retry','Modes':'modes','Scarves':'scarf','Starbook':'goals','Challenge a friend':'share','Choose music':'music','Change music':'music','Done':'back','Start run':'resume'}[name];
     if(sprite){b.append(charm(sprite));b.classList.add('illustrated')}
     if(aside){
       b.classList.add('split');
@@ -3669,7 +4437,6 @@ function openPanel(kind){
     action('Daily run',()=>reset(0,true,'daily'),'Best '+bestDaily()+' pts');
     action('Levels',()=>openPanel('map'),progress.cleared+' / 12');
     action('Beat a score',()=>openPanel('target'),target?'Beat '+target+' '+unit():'Set a target');
-    action('Scarf glide',()=>{progress.glide=!progress.glide;persist();openPanel('challenges')},progress.glide?'On  ·  hold in the air to float':'Off  ·  try it');
     action(results?'Back':'Resume',returnToPlay);
     report([[progress.endless,'Farthest'],[progress.endlessChain,'Best chain'],[progress.lifetime,'Islands']]);
     // The lanterns: one per land reached, in that land's colour.
@@ -3685,7 +4452,7 @@ function openPanel(kind){
       row.append(cv.canvas);
     });
     stats.append(row);
-    tip.textContent=lit<8?'Endless rewards precision. Daily gives you ten jumps. Each land you reach lights a lantern.':'All eight lanterns lit. The Lantern scarf is yours.';
+    tip.textContent=lit<8?'Every land in Endless is a new wave: fly, slide, swing, flip, bounce. Each land you reach lights a lantern.':'All eight lanterns lit. The Lantern scarf is yours.';
   }else if(kind==='target'){
     heading('RIVAL','Endless');
     const box=document.createElement('input');
@@ -3768,6 +4535,7 @@ function openPanel(kind){
     const strip=recap();if(strip)stats.append(strip);
     if(s.closeCalls)award(s.closeCalls+(s.closeCalls===1?' close call':' close calls')+'  ·  half a second from the dusk',charm('endless'));
     if(s.freed>0)award('Second wind  ·  broke out of the dark',charm('star'));
+    if(s.wavesSeen.length)award('Waves  ·  '+s.wavesSeen.map(titleCase).join('  ·  '),charm('endless'));
     if(s.saves)award('Charm spent  ·  '+(s.saves===1?'one fall forgiven':s.saves+' falls forgiven'),charm('star'));
     if(!daily&&s.visited>=10&&Math.floor(s.visited/10)>Math.floor(s.initialFar/10))award('New land  ·  '+zoneOf(s.visited).name,charm('endless'));
     if(daily)award(s.visited+' of 10 islands  ·  '+s.exact+' perfect');
@@ -3789,7 +4557,7 @@ function openPanel(kind){
         const score=s.score;
         const line=daily?'Duskbound Daily  ·  '+s.day+'\n'+s.visited+'/10 islands  ·  '+score+' points':'Duskbound Endless  ·  '+score+' points on '+s.visited+(s.visited===1?' island':' islands');
         const link=daily?'':challengeLink(score,tapeCode(s.tape));
-        const summary=line+'\nBest perfect chain  ×'+s.longest+(s.closeCalls?'\nClose calls  ×'+s.closeCalls:'')+(link&&s.tape.length?'\nRace my ghost. Can you beat my run?':'\nCan you beat my run?');
+        const summary=line+'\nBest perfect chain  ×'+s.longest+(s.closeCalls?'\nClose calls  ×'+s.closeCalls:'')+(s.wavesSeen.length?'\nReached '+titleCase(s.wavesSeen[s.wavesSeen.length-1]):'')+(link&&s.tape.length?'\nRace my ghost. Can you beat my run?':'\nCan you beat my run?');
         if(navigator.share&&!embedded){
           try{await navigator.share({title:'Duskbound',text:summary,...(link?{url:link}:{})});return}
           catch(err){if(err?.name==='AbortError'||!share.isConnected)return}
@@ -3810,7 +4578,7 @@ function openPanel(kind){
     if(unlocked.length)action('Try a scarf',()=>openPanel('closet'));
     action('Modes',()=>openPanel('challenges'));
     tip.textContent=daily?'100 points per island. Perfect chains add up to 50 points per landing.':
-      !s.visited?'Hold to aim. Release on mint to score 2×.':s.caught?s.hint+' It closes in faster the farther you go.':s.spiked?s.hint+' The flowers are always safe.':s.crumbled?s.hint+' Cracked rock is marked before you land.':s.visited<5&&s.longest<2?'Chain center landings for 2×, 3×, 4× and 5×.':(s.hint||'')+' The pink mark shows your last try.';
+      !s.visited?'Hold to aim. Release on mint to score 2×.':s.caught?s.hint+' It closes in faster the farther you go.':s.wave?.dead?s.hint+' Every land brings a new wave.':s.spiked?s.hint+' The flowers are always safe.':s.crumbled?s.hint+' Cracked rock is marked before you land.':s.visited<5&&s.longest<2?'Chain center landings for 2×, 3×, 4× and 5×.':(s.hint||'')+' The pink mark shows your last try.';
   }else{
     heading('PAUSED');
     action('Resume',closePanel);
@@ -3819,7 +4587,7 @@ function openPanel(kind){
     action('Scarves',()=>openPanel('closet'),scarves[progress.scarf].name);
     if(s.kind==='endless')action('Starbook',()=>openPanel('goals'),stars(progress.book)+' / 3 today');
     else action('Choose level',()=>openPanel('map'));
-    tip.textContent=s.kind==='endless'?'The dusk follows you: every landing buys time, a center landing buys much more. 10 points per island, 2× to 5× for centers. Five in a row earn a charm.':'Release when the marker turns mint. Three perfect landings in a row light up the sky.';
+    tip.textContent=s.kind==='endless'?'Every land is a new wave with its own move. The dusk follows you through all of them: every landing buys time, a center landing buys much more. 10 points per island, 2× to 5× for centers.':'Release when the marker turns mint. Three perfect landings in a row light up the sky.';
   }
   $('panel').scrollTop=0;menu.firstChild.focus({preventScroll:true});
 }
@@ -3904,6 +4672,8 @@ function tick(now){
   requestAnimationFrame(tick);
 }
 hud();setSound();reset(0,true,'endless');paint();requestAnimationFrame(tick);
+// A lab hook: a page opened with duskbound.expose set can read the run.
+if(globalThis.duskbound?.expose)globalThis.__g=()=>({s,progress,input,camX,camY});
 
 return {};
 })();
